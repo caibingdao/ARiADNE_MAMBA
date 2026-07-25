@@ -48,7 +48,10 @@ class SingleHeadAttention(nn.Module):
 
         if mask is not None:
             U = U.masked_fill(mask.bool(), -1e8)
-        attention = torch.log_softmax(U, dim=-1)  # n_batch*n_query*n_key
+        attention = torch.log_softmax(
+            U.float(),
+            dim=-1,
+        )  # keep policy probabilities in FP32 under autocast
 
         return attention
 

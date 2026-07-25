@@ -193,6 +193,8 @@ def build_training_state(device, sequence_length, args):
         "log_alpha": log_alpha,
         "log_alpha_optimizer": optim.Adam([log_alpha], lr=1e-4),
         "entropy_target": 0.05 * (-np.log(1 / K_SIZE)),
+        "use_bf16": args.bf16,
+        "check_finite": True,
     }
 
 

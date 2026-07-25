@@ -119,7 +119,11 @@ class MambaTemporalEncoder(nn.Module):
                 row_indices,
             )[:, -valid_length:, :]
             pooled = self._forward_blocks(valid_tokens)[:, -1, :]
-            output = output.index_copy(0, row_indices, pooled)
+            output = output.index_copy(
+                0,
+                row_indices,
+                pooled.to(output.dtype),
+            )
 
         # Mamba is causal, so each final valid hidden state summarizes history.
         return output
