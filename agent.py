@@ -126,7 +126,7 @@ class Agent:
         guidepost = []
 
         n_nodes = all_node_coords.shape[0]
-        adjacent_matrix = np.ones((n_nodes, n_nodes)).astype(int)
+        adjacent_matrix = np.ones((n_nodes, n_nodes), dtype=bool)
         node_coords_to_check = all_node_coords[:, 0] + all_node_coords[:, 1] * 1j
         for i, coords in enumerate(all_node_coords):
             node = self.node_manager.nodes_dict.find((coords[0], coords[1])).data
@@ -166,27 +166,49 @@ class Agent:
         padding = torch.nn.ZeroPad2d((0, 0, 0, NODE_PADDING_SIZE - n_node))
         node_inputs = padding(node_inputs)
 
-        node_padding_mask = torch.zeros((1, 1, n_node), dtype=torch.int16).to(self.device)
-        node_padding = torch.ones((1, 1, NODE_PADDING_SIZE - n_node), dtype=torch.int16).to(
-            self.device)
+        node_padding_mask = torch.zeros(
+            (1, 1, n_node),
+            dtype=torch.bool,
+            device=self.device,
+        )
+        node_padding = torch.ones(
+            (1, 1, NODE_PADDING_SIZE - n_node),
+            dtype=torch.bool,
+            device=self.device,
+        )
         node_padding_mask = torch.cat((node_padding_mask, node_padding), dim=-1)
 
-        current_index = torch.tensor([current_index]).reshape(1, 1, 1).to(self.device)
+        current_index = torch.tensor(
+            [current_index],
+            dtype=torch.long,
+            device=self.device,
+        ).reshape(1, 1, 1)
 
-        edge_mask = torch.tensor(edge_mask).unsqueeze(0).to(self.device)
+        edge_mask = torch.as_tensor(
+            edge_mask,
+            dtype=torch.bool,
+            device=self.device,
+        ).unsqueeze(0)
 
         padding = torch.nn.ConstantPad2d(
             (0, NODE_PADDING_SIZE - n_node, 0, NODE_PADDING_SIZE - n_node), 1)
         edge_mask = padding(edge_mask)
 
         current_in_edge = np.argwhere(current_edge == self.current_index)[0][0]
-        current_edge = torch.tensor(current_edge).unsqueeze(0)
+        current_edge = torch.as_tensor(
+            current_edge,
+            dtype=torch.long,
+        ).unsqueeze(0)
         k_size = current_edge.size()[-1]
         padding = torch.nn.ConstantPad1d((0, K_SIZE - k_size), 0)
         current_edge = padding(current_edge)
         current_edge = current_edge.unsqueeze(-1).to(self.device)
 
-        edge_padding_mask = torch.zeros((1, 1, k_size), dtype=torch.int16).to(self.device)
+        edge_padding_mask = torch.zeros(
+            (1, 1, k_size),
+            dtype=torch.bool,
+            device=self.device,
+        )
         edge_padding_mask[0, 0, current_in_edge] = 1
         padding = torch.nn.ConstantPad1d((0, K_SIZE - k_size), 1)
         edge_padding_mask = padding(edge_padding_mask)

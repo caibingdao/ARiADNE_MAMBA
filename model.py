@@ -47,7 +47,7 @@ class SingleHeadAttention(nn.Module):
         U = self.tanh_clipping * torch.tanh(U)
 
         if mask is not None:
-            U = U.masked_fill(mask == 1, -1e8)
+            U = U.masked_fill(mask.bool(), -1e8)
         attention = torch.log_softmax(U, dim=-1)  # n_batch*n_query*n_key
 
         return attention
@@ -100,14 +100,27 @@ class MultiHeadAttention(nn.Module):
         U = self.norm_factor * torch.matmul(Q, K.transpose(2, 3))  # n_heads*batch_size*n_query*targets_size
 
         if attn_mask is not None:
-            attn_mask = attn_mask.view(1, n_batch, n_query, n_key).expand_as(U)
+            attn_mask = (
+                attn_mask.bool()
+                .view(1, n_batch, n_query, n_key)
+                .expand_as(U)
+            )
 
         if key_padding_mask is not None:
-            key_padding_mask = key_padding_mask.repeat(1, n_query, 1)
-            key_padding_mask = key_padding_mask.view(1, n_batch, n_query, n_key).expand_as(U)  # copy for n_heads times
+            key_padding_mask = key_padding_mask.bool().repeat(
+                1,
+                n_query,
+                1,
+            )
+            key_padding_mask = key_padding_mask.view(
+                1,
+                n_batch,
+                n_query,
+                n_key,
+            ).expand_as(U)
 
         if attn_mask is not None and key_padding_mask is not None:
-            mask = (attn_mask + key_padding_mask)
+            mask = attn_mask | key_padding_mask
         elif attn_mask is not None:
             mask = attn_mask
         elif key_padding_mask is not None:
@@ -116,7 +129,7 @@ class MultiHeadAttention(nn.Module):
             mask = None
 
         if mask is not None:
-            U = U.masked_fill(mask > 0, -1e8)
+            U = U.masked_fill(mask, -1e8)
 
         attention = torch.softmax(U, dim=-1)  # n_heads*batch_size*n_query*targets_size
 

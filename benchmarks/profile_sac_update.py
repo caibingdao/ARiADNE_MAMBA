@@ -99,9 +99,9 @@ def make_observation(step, node_count, valid_nodes):
         NODE_INPUT_DIM,
         generator=generator,
     )
-    node_padding_mask = torch.ones(1, node_count, dtype=torch.int16)
-    node_padding_mask[:, :valid_nodes] = 0
-    edge_mask = torch.ones(node_count, node_count, dtype=torch.int64)
+    node_padding_mask = torch.ones(1, node_count, dtype=torch.bool)
+    node_padding_mask[:, :valid_nodes] = False
+    edge_mask = torch.ones(node_count, node_count, dtype=torch.bool)
     diagonal = torch.arange(valid_nodes)
     edge_mask[diagonal, diagonal] = 0
     current_index = torch.tensor([[step % valid_nodes]], dtype=torch.long)
@@ -110,7 +110,7 @@ def make_observation(step, node_count, valid_nodes):
         .remainder(valid_nodes)
         .reshape(K_SIZE, 1)
     )
-    edge_padding_mask = torch.zeros(1, K_SIZE, dtype=torch.int16)
+    edge_padding_mask = torch.zeros(1, K_SIZE, dtype=torch.bool)
     return (
         node_inputs,
         node_padding_mask,
