@@ -21,6 +21,7 @@ class HistoryStateEncoder(nn.Module):
         delta_frontier_scale: float = 360.0,
         graph_batch_size: int = 16,
         skip_padded_history_graphs: bool = False,
+        trim_history_graph_nodes: bool = False,
     ):
         super().__init__()
         if graph_embedding_dim <= 0:
@@ -45,6 +46,7 @@ class HistoryStateEncoder(nn.Module):
         self.skip_padded_history_graphs = bool(
             skip_padded_history_graphs
         )
+        self.trim_history_graph_nodes = bool(trim_history_graph_nodes)
 
         self.action_projection = nn.Linear(
             graph_embedding_dim,
@@ -241,6 +243,42 @@ class HistoryStateEncoder(nn.Module):
                 flat_current_edge[start:end],
                 flat_actions[start:end],
             )
+            if self.trim_history_graph_nodes:
+                (
+                    chunk_node_inputs,
+                    chunk_node_padding_mask,
+                    chunk_edge_mask,
+                    chunk_current_edge,
+                    chunk_actions,
+                ) = chunk_inputs
+                valid_node_count = (
+                    ~chunk_node_padding_mask.squeeze(1).bool()
+                ).sum(dim=1)
+                chunk_max_nodes = max(
+                    int(valid_node_count.max().item()),
+                    1,
+                )
+                selected_node_index = torch.gather(
+                    chunk_current_edge,
+                    dim=1,
+                    index=chunk_actions,
+                )
+                if torch.any(selected_node_index >= chunk_max_nodes):
+                    raise ValueError(
+                        "Selected action node lies outside the dynamically "
+                        "trimmed history graph"
+                    )
+                chunk_inputs = (
+                    chunk_node_inputs[:, :chunk_max_nodes],
+                    chunk_node_padding_mask[:, :, :chunk_max_nodes],
+                    chunk_edge_mask[
+                        :,
+                        :chunk_max_nodes,
+                        :chunk_max_nodes,
+                    ],
+                    chunk_current_edge,
+                    chunk_actions,
+                )
             if torch.is_grad_enabled() and graph_model.training:
                 graph_chunk, action_chunk = checkpoint(
                     encode_chunk,

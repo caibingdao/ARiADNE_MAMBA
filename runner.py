@@ -90,6 +90,7 @@ class Runner(object):
             action_embedding_dim=ACTION_EMBEDDING_DIM,
             history_graph_batch_size=HISTORY_GRAPH_BATCH_SIZE,
             skip_padded_history_graphs=SKIP_PADDED_HISTORY_GRAPHS,
+            trim_history_graph_nodes=TRIM_HISTORY_GRAPH_NODES,
         )
         self.local_network.to(self.device)
         self.policy_version = 0

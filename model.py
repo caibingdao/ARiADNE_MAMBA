@@ -238,6 +238,7 @@ class TemporalFusionNetwork(nn.Module):
         action_embedding_dim,
         history_graph_batch_size,
         skip_padded_history_graphs,
+        trim_history_graph_nodes,
     ):
         self.use_mamba = bool(use_mamba)
         self.mamba_seq_len = mamba_seq_len
@@ -253,6 +254,7 @@ class TemporalFusionNetwork(nn.Module):
             token_dim=mamba_d_model,
             graph_batch_size=history_graph_batch_size,
             skip_padded_history_graphs=skip_padded_history_graphs,
+            trim_history_graph_nodes=trim_history_graph_nodes,
         )
         self.mamba_encoder = MambaTemporalEncoder(
             d_model=mamba_d_model,
@@ -375,6 +377,7 @@ class PolicyNet(TemporalFusionNetwork):
         action_embedding_dim=16,
         history_graph_batch_size=16,
         skip_padded_history_graphs=False,
+        trim_history_graph_nodes=False,
     ):
         super(PolicyNet, self).__init__()
 
@@ -401,6 +404,7 @@ class PolicyNet(TemporalFusionNetwork):
             action_embedding_dim=action_embedding_dim,
             history_graph_batch_size=history_graph_batch_size,
             skip_padded_history_graphs=skip_padded_history_graphs,
+            trim_history_graph_nodes=trim_history_graph_nodes,
         )
 
     def encode_graph(self, node_inputs, node_padding_mask, edge_mask):
@@ -567,6 +571,7 @@ class QNet(TemporalFusionNetwork):
         action_embedding_dim=16,
         history_graph_batch_size=16,
         skip_padded_history_graphs=False,
+        trim_history_graph_nodes=False,
     ):
         super(QNet, self).__init__()
 
@@ -592,6 +597,7 @@ class QNet(TemporalFusionNetwork):
             action_embedding_dim=action_embedding_dim,
             history_graph_batch_size=history_graph_batch_size,
             skip_padded_history_graphs=skip_padded_history_graphs,
+            trim_history_graph_nodes=trim_history_graph_nodes,
         )
 
     def encode_graph(self, node_inputs, node_padding_mask, edge_mask):
