@@ -7,6 +7,7 @@ import json
 import random
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,7 +20,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from driver import network_kwargs, sac_update
+from driver import network_kwargs, policy_weights_for_workers, sac_update
 from model import PolicyNet, QNet
 from parameter import (
     EMBEDDING_DIM,
@@ -64,6 +65,10 @@ CSV_FIELDS = [
     "peak_allocated_mib",
     "peak_reserved_mib",
     "samples_per_second",
+    "learner_updates_per_second",
+    "episodes_per_hour",
+    "environment_steps_per_hour",
+    "average_episode_seconds",
     "oom",
     "notes",
 ]
@@ -179,6 +184,118 @@ def append_csv(path, row):
         writer.writerow(row)
 
 
+class WorkerCompetition:
+    def __init__(self, worker_count, policy):
+        self.worker_count = worker_count
+        self.actors = []
+        self.pending = {}
+        self.completed_episodes = 0
+        self.completed_steps = 0
+        self.episode_seconds = []
+        self.started_at = None
+        self._next_episode = 10001
+        if worker_count == 0:
+            return
+
+        import os
+        import ray
+        from runner import RLRunner
+
+        project_path = str(PROJECT_ROOT)
+        existing_pythonpath = os.environ.get("PYTHONPATH", "")
+        pythonpath = (
+            project_path
+            if not existing_pythonpath
+            else project_path + os.pathsep + existing_pythonpath
+        )
+        ray.init(
+            num_cpus=worker_count,
+            num_gpus=1,
+            object_store_memory=1024 * 1024 ** 2,
+            include_dashboard=False,
+            log_to_driver=False,
+            runtime_env={"env_vars": {"PYTHONPATH": pythonpath}},
+        )
+        fraction = 1.0 / worker_count
+        self.actors = [
+            RLRunner.options(num_gpus=fraction).remote(
+                index,
+                use_mamba=True,
+                use_rollout_history_cache=True,
+            )
+            for index in range(worker_count)
+        ]
+        ray.get(
+            [actor.get_runtime_resources.remote() for actor in self.actors],
+            timeout=120,
+        )
+        self.weights_set = [policy_weights_for_workers(policy)]
+        self.started_at = time.perf_counter()
+        for actor in self.actors:
+            self._submit(actor)
+
+    def _submit(self, actor):
+        submitted_at = time.perf_counter()
+        reference = actor.job.remote(
+            self.weights_set,
+            self._next_episode,
+        )
+        self._next_episode += 1
+        self.pending[reference] = (actor, submitted_at)
+
+    def poll(self):
+        if not self.pending:
+            return
+        import ray
+
+        ready, _ = ray.wait(
+            list(self.pending),
+            num_returns=len(self.pending),
+            timeout=0,
+        )
+        for reference in ready:
+            actor, submitted_at = self.pending.pop(reference)
+            _, _, trajectory, _ = ray.get(reference)
+            self.completed_episodes += 1
+            self.completed_steps += len(trajectory)
+            self.episode_seconds.append(
+                time.perf_counter() - submitted_at
+            )
+            self._submit(actor)
+
+    def summary(self):
+        if self.started_at is None:
+            return {
+                "episodes_per_hour": float("nan"),
+                "environment_steps_per_hour": float("nan"),
+                "average_episode_seconds": float("nan"),
+            }
+        elapsed = max(time.perf_counter() - self.started_at, 1e-9)
+        return {
+            "episodes_per_hour": self.completed_episodes * 3600 / elapsed,
+            "environment_steps_per_hour": (
+                self.completed_steps * 3600 / elapsed
+            ),
+            "average_episode_seconds": (
+                sum(self.episode_seconds) / len(self.episode_seconds)
+                if self.episode_seconds
+                else float("nan")
+            ),
+        }
+
+    def close(self):
+        if not self.actors:
+            return
+        import ray
+
+        self.poll()
+        for actor in self.actors:
+            ray.kill(actor)
+        ray.shutdown()
+        self.actors = []
+        self.pending = {}
+
+
 def build_training_state(device, sequence_length, args):
     kwargs = network_kwargs()
     kwargs["mamba_seq_len"] = sequence_length
@@ -242,11 +359,8 @@ def run_update(replay, args, device, state, profiler):
 
 def main():
     args = parse_args()
-    if args.workers != 0:
-        raise ValueError(
-            "The learner-only baseline requires --workers 0. "
-            "Use the worker-competition benchmark for active actors."
-        )
+    if args.workers < 0:
+        raise ValueError("--workers must be non-negative")
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for this benchmark")
     if not 0 < args.valid_nodes <= args.nodes:
@@ -265,6 +379,10 @@ def main():
         use_union_history_collate=args.union_history,
     )
     state = build_training_state(device, args.sequence_length, args)
+    worker_competition = WorkerCompetition(
+        args.workers,
+        state["policy_net"],
+    )
     profiler = TrainingProfiler(
         enabled=True,
         warmup_updates=args.warmup_updates,
@@ -279,6 +397,7 @@ def main():
     try:
         for _ in range(args.warmup_updates):
             run_update(replay, args, device, state, profiler)
+            worker_competition.poll()
 
         if args.kineto:
             activities = [torch.profiler.ProfilerActivity.CPU]
@@ -292,17 +411,21 @@ def main():
             ) as kineto:
                 for _ in range(args.measured_updates):
                     run_update(replay, args, device, state, profiler)
+                    worker_competition.poll()
                     kineto.step()
             trace_path.parent.mkdir(parents=True, exist_ok=True)
             kineto.export_chrome_trace(str(trace_path))
         else:
             for _ in range(args.measured_updates):
                 run_update(replay, args, device, state, profiler)
+                worker_competition.poll()
     except torch.cuda.OutOfMemoryError as exc:
         oom = True
         notes = f"OOM: {str(exc).replace(chr(10), ' ')}"
         torch.cuda.empty_cache()
 
+    worker_metrics = worker_competition.summary()
+    worker_competition.close()
     summary = profiler.summary()
     update_mean = metric(summary, "total_sac_update_ms")
     row = {
@@ -345,6 +468,12 @@ def main():
             if update_mean and not oom
             else float("nan")
         ),
+        "learner_updates_per_second": (
+            1000.0 / update_mean
+            if update_mean and not oom
+            else float("nan")
+        ),
+        **worker_metrics,
         "oom": oom,
         "notes": notes,
     }
