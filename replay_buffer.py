@@ -5,6 +5,8 @@ from typing import Deque, List, NamedTuple, Optional, Sequence, Tuple
 
 import torch
 
+from training_profiler import profile_section
+
 
 Observation = Tuple[torch.Tensor, ...]
 
@@ -257,24 +259,26 @@ class TrajectoryReplayBuffer:
             raise ValueError("batch_size must be positive")
         self._validate_sequence_length(sequence_length)
 
-        transitions = [
-            (episode, step_index)
-            for episode in self.episodes
-            for step_index in range(len(episode))
-        ]
-        if not transitions:
-            raise ValueError("No transitions are available")
+        with profile_section("replay_sample_ms", cuda=False):
+            transitions = [
+                (episode, step_index)
+                for episode in self.episodes
+                for step_index in range(len(episode))
+            ]
+            if not transitions:
+                raise ValueError("No transitions are available")
 
-        rng = random.Random(seed)
-        if batch_size <= len(transitions):
-            selected = rng.sample(transitions, batch_size)
-        else:
-            selected = rng.choices(transitions, k=batch_size)
+            rng = random.Random(seed)
+            if batch_size <= len(transitions):
+                selected = rng.sample(transitions, batch_size)
+            else:
+                selected = rng.choices(transitions, k=batch_size)
 
-        return self._collate_aligned_transitions(
-            selected,
-            sequence_length,
-        )
+        with profile_section("replay_collate_ms", cuda=False):
+            return self._collate_aligned_transitions(
+                selected,
+                sequence_length,
+            )
 
     @staticmethod
     def _validate_sequence_length(sequence_length: int):

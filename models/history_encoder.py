@@ -5,6 +5,8 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
+from training_profiler import profile_section
+
 
 class HistoryStateEncoder(nn.Module):
     """Build a fixed-width temporal token from one exploration transition."""
@@ -283,19 +285,23 @@ class HistoryStateEncoder(nn.Module):
         return self.output_norm(token)
 
     def encode_sequence(self, graph_model: nn.Module, sequence_batch):
-        graph_embedding, action_feature = self.graph_features_from_observations(
-            graph_model,
-            sequence_batch.observations,
-            sequence_batch.actions,
-        )
-        temporal_tokens = self(
-            graph_embedding=graph_embedding,
-            robot_pose=sequence_batch.robot_pose,
-            action_feature=action_feature,
-            reward=sequence_batch.rewards,
-            delta_coverage=sequence_batch.delta_coverage,
-            delta_frontier=sequence_batch.delta_frontier,
-        )
+        with profile_section("history_graph_encode_ms"):
+            graph_embedding, action_feature = (
+                self.graph_features_from_observations(
+                    graph_model,
+                    sequence_batch.observations,
+                    sequence_batch.actions,
+                )
+            )
+        with profile_section("history_token_projection_ms"):
+            temporal_tokens = self(
+                graph_embedding=graph_embedding,
+                robot_pose=sequence_batch.robot_pose,
+                action_feature=action_feature,
+                reward=sequence_batch.rewards,
+                delta_coverage=sequence_batch.delta_coverage,
+                delta_frontier=sequence_batch.delta_frontier,
+            )
         padding_mask = getattr(sequence_batch, "padding_mask", None)
         if padding_mask is not None:
             if padding_mask.shape != temporal_tokens.shape[:2]:

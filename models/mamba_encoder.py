@@ -1,6 +1,8 @@
 import torch
 import torch.nn as nn
 
+from training_profiler import profile_section
+
 
 try:
     from mamba_ssm import Mamba as OfficialMamba
@@ -71,6 +73,14 @@ class MambaTemporalEncoder(nn.Module):
                 f"got {temporal_tokens.size(-1)}"
             )
 
+        with profile_section("mamba_forward_ms"):
+            return self._forward_with_padding(temporal_tokens, padding_mask)
+
+    def _forward_with_padding(
+        self,
+        temporal_tokens: torch.Tensor,
+        padding_mask: torch.Tensor = None,
+    ) -> torch.Tensor:
         if padding_mask is None:
             return self._forward_blocks(temporal_tokens)[:, -1, :]
 

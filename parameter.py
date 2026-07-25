@@ -71,3 +71,18 @@ NODE_PADDING_SIZE = 360  # the number of nodes will be padded to this value, nee
 USE_GPU = False  # do you want to collect training data using GPUs (better not)
 USE_GPU_GLOBAL = True  # do you want to train the network using GPUs
 ENABLE_MULTI_GPU_DATA_PARALLEL = False
+
+# learner performance experiments (all disabled by default)
+ENABLE_TRAIN_PROFILING = False
+PROFILE_WARMUP_UPDATES = 10
+PROFILE_ACTIVE_UPDATES = 50
+PROFILE_LOG_INTERVAL = 10
+
+USE_BF16 = False
+USE_HISTORY_CHECKPOINT = True
+HISTORY_GRAPH_BATCH_SIZE = 16
+SKIP_PADDED_HISTORY_GRAPHS = False
+TRIM_HISTORY_GRAPH_NODES = False
+REUSE_CURRENT_Q_FORWARD = False
+USE_NON_BLOCKING_TRANSFER = False
+USE_UNION_HISTORY_COLLATE = False

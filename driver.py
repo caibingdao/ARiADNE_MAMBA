@@ -10,6 +10,7 @@ from model import PolicyNet, QNet
 from replay_buffer import TrajectoryReplayBuffer
 from runner import RLRunner, validate_runner_resource_config
 from parameter import *
+from training_profiler import TrainingProfiler, profile_section
 
 
 def network_kwargs():
@@ -252,21 +253,23 @@ def sac_update(
     next_history=None,
 ):
     """Run the original discrete SAC losses for exactly one sampled batch."""
-    with torch.no_grad():
-        q_values1 = q_net1(
-            *observation,
-            history_batch=current_history,
-        )
-        q_values2 = q_net2(
-            *observation,
-            history_batch=current_history,
-        )
-        q_values = torch.min(q_values1, q_values2)
+    with profile_section("current_q_for_policy_ms"):
+        with torch.no_grad():
+            q_values1 = q_net1(
+                *observation,
+                history_batch=current_history,
+            )
+            q_values2 = q_net2(
+                *observation,
+                history_batch=current_history,
+            )
+            q_values = torch.min(q_values1, q_values2)
 
-    logp = policy_net(
-        *observation,
-        history_batch=current_history,
-    )
+    with profile_section("policy_current_forward_ms"):
+        logp = policy_net(
+            *observation,
+            history_batch=current_history,
+        )
     policy_loss = torch.sum(
         (
             logp.exp().unsqueeze(2)
@@ -278,81 +281,86 @@ def sac_update(
         dim=1,
     ).mean()
 
-    policy_optimizer.zero_grad()
-    policy_loss.backward()
-    policy_grad_norm = torch.nn.utils.clip_grad_norm_(
-        policy_net.parameters(),
-        max_norm=100,
-        norm_type=2,
-    )
-    policy_optimizer.step()
+    with profile_section("policy_backward_ms"):
+        policy_optimizer.zero_grad()
+        policy_loss.backward()
+        policy_grad_norm = torch.nn.utils.clip_grad_norm_(
+            policy_net.parameters(),
+            max_norm=100,
+            norm_type=2,
+        )
+        policy_optimizer.step()
 
-    with torch.no_grad():
-        next_logp = policy_net(
-            *next_observation,
-            history_batch=next_history,
-        )
-        next_q_values1 = target_q_net1(
-            *next_observation,
-            history_batch=next_history,
-        )
-        next_q_values2 = target_q_net2(
-            *next_observation,
-            history_batch=next_history,
-        )
-        next_q_values = torch.min(next_q_values1, next_q_values2)
-        value_prime = torch.sum(
-            next_logp.unsqueeze(2).exp()
-            * (
-                next_q_values
-                - log_alpha.exp() * next_logp.unsqueeze(2)
-            ),
-            dim=1,
-        ).unsqueeze(1)
-        target_q_batch = reward + GAMMA * (1 - done) * value_prime
+    with profile_section("target_forward_ms"):
+        with torch.no_grad():
+            next_logp = policy_net(
+                *next_observation,
+                history_batch=next_history,
+            )
+            next_q_values1 = target_q_net1(
+                *next_observation,
+                history_batch=next_history,
+            )
+            next_q_values2 = target_q_net2(
+                *next_observation,
+                history_batch=next_history,
+            )
+            next_q_values = torch.min(next_q_values1, next_q_values2)
+            value_prime = torch.sum(
+                next_logp.unsqueeze(2).exp()
+                * (
+                    next_q_values
+                    - log_alpha.exp() * next_logp.unsqueeze(2)
+                ),
+                dim=1,
+            ).unsqueeze(1)
+            target_q_batch = reward + GAMMA * (1 - done) * value_prime
 
     mse_loss = nn.MSELoss()
 
-    q_values1 = q_net1(
-        *observation,
-        history_batch=current_history,
-    )
-    q1 = torch.gather(q_values1, 1, action)
-    q1_loss = mse_loss(q1, target_q_batch.detach()).mean()
+    with profile_section("q1_forward_backward_ms"):
+        q_values1 = q_net1(
+            *observation,
+            history_batch=current_history,
+        )
+        q1 = torch.gather(q_values1, 1, action)
+        q1_loss = mse_loss(q1, target_q_batch.detach()).mean()
 
-    q_net1_optimizer.zero_grad()
-    q1_loss.backward()
-    q1_grad_norm = torch.nn.utils.clip_grad_norm_(
-        q_net1.parameters(),
-        max_norm=20000,
-        norm_type=2,
-    )
-    q_net1_optimizer.step()
+        q_net1_optimizer.zero_grad()
+        q1_loss.backward()
+        q1_grad_norm = torch.nn.utils.clip_grad_norm_(
+            q_net1.parameters(),
+            max_norm=20000,
+            norm_type=2,
+        )
+        q_net1_optimizer.step()
 
-    q_values2 = q_net2(
-        *observation,
-        history_batch=current_history,
-    )
-    q2 = torch.gather(q_values2, 1, action)
-    q2_loss = mse_loss(q2, target_q_batch.detach()).mean()
+    with profile_section("q2_forward_backward_ms"):
+        q_values2 = q_net2(
+            *observation,
+            history_batch=current_history,
+        )
+        q2 = torch.gather(q_values2, 1, action)
+        q2_loss = mse_loss(q2, target_q_batch.detach()).mean()
 
-    q_net2_optimizer.zero_grad()
-    q2_loss.backward()
-    q2_grad_norm = torch.nn.utils.clip_grad_norm_(
-        q_net2.parameters(),
-        max_norm=20000,
-        norm_type=2,
-    )
-    q_net2_optimizer.step()
+        q_net2_optimizer.zero_grad()
+        q2_loss.backward()
+        q2_grad_norm = torch.nn.utils.clip_grad_norm_(
+            q_net2.parameters(),
+            max_norm=20000,
+            norm_type=2,
+        )
+        q_net2_optimizer.step()
 
     entropy = (logp * logp.exp()).sum(dim=-1)
     alpha_loss = -(
         log_alpha * (entropy.detach() + entropy_target)
     ).mean()
 
-    log_alpha_optimizer.zero_grad()
-    alpha_loss.backward()
-    log_alpha_optimizer.step()
+    with profile_section("alpha_backward_ms"):
+        log_alpha_optimizer.zero_grad()
+        alpha_loss.backward()
+        log_alpha_optimizer.step()
 
     return {
         "policy_loss": policy_loss,
@@ -537,6 +545,13 @@ def main():
     for i in range(15):
         experience_buffer.append([])
     trajectory_replay_buffer = TrajectoryReplayBuffer(REPLAY_SIZE)
+    train_profiler = TrainingProfiler(
+        enabled=ENABLE_TRAIN_PROFILING,
+        warmup_updates=PROFILE_WARMUP_UPDATES,
+        active_updates=PROFILE_ACTIVE_UPDATES,
+        log_interval=PROFILE_LOG_INTERVAL,
+        device=device,
+    )
 
     # collect data from worker and do training
     try:
@@ -578,6 +593,7 @@ def main():
 
                 # training for n times each step
                 for j in range(8):
+                    profile_active = train_profiler.begin_update()
                     if USE_MAMBA:
                         aligned_batch = (
                             trajectory_replay_buffer
@@ -586,8 +602,9 @@ def main():
                                 sequence_length=MAMBA_SEQ_LEN,
                                 seed=random.randrange(2 ** 63),
                             )
-                            .to(device)
                         )
+                        with profile_section("batch_to_device_ms"):
+                            aligned_batch = aligned_batch.to(device)
                         observation = list(aligned_batch.observations)
                         action = aligned_batch.actions
                         reward = aligned_batch.rewards
@@ -612,36 +629,45 @@ def main():
                                 ]
                             )
 
-                        stacked = [
-                            torch.stack(rollout).to(device)
-                            for rollout in rollouts
-                        ]
+                        with profile_section("batch_to_device_ms"):
+                            stacked = [
+                                torch.stack(rollout).to(device)
+                                for rollout in rollouts
+                            ]
                         observation = stacked[0:6]
                         action, reward, done = stacked[6:9]
                         next_observation = stacked[9:15]
                         current_history = None
                         next_history = None
 
-                    update_result = sac_update(
-                        policy_net=dp_policy,
-                        q_net1=dp_q_net1,
-                        q_net2=dp_q_net2,
-                        target_q_net1=dp_target_q_net1,
-                        target_q_net2=dp_target_q_net2,
-                        policy_optimizer=global_policy_optimizer,
-                        q_net1_optimizer=global_q_net1_optimizer,
-                        q_net2_optimizer=global_q_net2_optimizer,
-                        log_alpha=log_alpha,
-                        log_alpha_optimizer=log_alpha_optimizer,
-                        entropy_target=entropy_target,
-                        observation=observation,
-                        action=action,
-                        reward=reward,
-                        done=done,
-                        next_observation=next_observation,
-                        current_history=current_history,
-                        next_history=next_history,
-                    )
+                    with profile_section("total_sac_update_ms"):
+                        update_result = sac_update(
+                            policy_net=dp_policy,
+                            q_net1=dp_q_net1,
+                            q_net2=dp_q_net2,
+                            target_q_net1=dp_target_q_net1,
+                            target_q_net2=dp_target_q_net2,
+                            policy_optimizer=global_policy_optimizer,
+                            q_net1_optimizer=global_q_net1_optimizer,
+                            q_net2_optimizer=global_q_net2_optimizer,
+                            log_alpha=log_alpha,
+                            log_alpha_optimizer=log_alpha_optimizer,
+                            entropy_target=entropy_target,
+                            observation=observation,
+                            action=action,
+                            reward=reward,
+                            done=done,
+                            next_observation=next_observation,
+                            current_history=current_history,
+                            next_history=next_history,
+                        )
+                    if profile_active:
+                        train_profiler.end_update()
+                        if train_profiler.should_log:
+                            print(
+                                "learner profile (ms): "
+                                + train_profiler.format_summary()
+                            )
 
                     policy_loss = update_result["policy_loss"]
                     q1_loss = update_result["q1_loss"]
