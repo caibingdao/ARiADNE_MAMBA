@@ -282,7 +282,12 @@ def sac_update(
     reuse_current_q_forward=None,
 ):
     """Run the original discrete SAC losses for exactly one sampled batch."""
-    use_bf16 = USE_BF16 if use_bf16 is None else bool(use_bf16)
+    if use_bf16 is None:
+        use_bf16 = (
+            USE_BF16 and observation[0].device.type == "cuda"
+        )
+    else:
+        use_bf16 = bool(use_bf16)
     check_finite = (
         CHECK_TRAIN_FINITE if check_finite is None else bool(check_finite)
     )
