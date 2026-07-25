@@ -629,7 +629,10 @@ def main():
     experience_buffer = []
     for i in range(15):
         experience_buffer.append([])
-    trajectory_replay_buffer = TrajectoryReplayBuffer(REPLAY_SIZE)
+    trajectory_replay_buffer = TrajectoryReplayBuffer(
+        REPLAY_SIZE,
+        use_union_history_collate=USE_UNION_HISTORY_COLLATE,
+    )
     train_profiler = TrainingProfiler(
         enabled=ENABLE_TRAIN_PROFILING,
         warmup_updates=PROFILE_WARMUP_UPDATES,
@@ -689,7 +692,10 @@ def main():
                             )
                         )
                         with profile_section("batch_to_device_ms"):
-                            aligned_batch = aligned_batch.to(device)
+                            aligned_batch = aligned_batch.to(
+                                device,
+                                non_blocking=USE_NON_BLOCKING_TRANSFER,
+                            )
                         observation = list(aligned_batch.observations)
                         action = aligned_batch.actions
                         reward = aligned_batch.rewards

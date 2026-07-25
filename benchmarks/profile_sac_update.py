@@ -46,6 +46,8 @@ CSV_FIELDS = [
     "skip_padding",
     "trim_nodes",
     "reuse_q_forward",
+    "union_history",
+    "non_blocking",
     "workers",
     "warmup_updates",
     "measured_updates",
@@ -86,6 +88,8 @@ def parse_args():
     parser.add_argument("--skip-padding", type=parse_bool, default=False)
     parser.add_argument("--trim-nodes", type=parse_bool, default=False)
     parser.add_argument("--reuse-q-forward", type=parse_bool, default=False)
+    parser.add_argument("--union-history", type=parse_bool, default=False)
+    parser.add_argument("--non-blocking", type=parse_bool, default=False)
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--measured-updates", type=int, default=50)
@@ -124,7 +128,12 @@ def make_observation(step, node_count, valid_nodes):
     )
 
 
-def make_replay(sequence_length, node_count, valid_nodes):
+def make_replay(
+    sequence_length,
+    node_count,
+    valid_nodes,
+    use_union_history_collate=False,
+):
     episode_length = max(sequence_length + 4, 20)
     observations = [
         make_observation(step, node_count, valid_nodes)
@@ -147,7 +156,10 @@ def make_replay(sequence_length, node_count, valid_nodes):
                 step_index=step,
             )
         )
-    replay = TrajectoryReplayBuffer(capacity_steps=episode_length)
+    replay = TrajectoryReplayBuffer(
+        capacity_steps=episode_length,
+        use_union_history_collate=use_union_history_collate,
+    )
     replay.add_episode(episode)
     return replay
 
@@ -209,7 +221,10 @@ def run_update(replay, args, device, state, profiler):
             seed=123456,
         )
         with profile_section("batch_to_device_ms"):
-            batch = batch.to(device)
+            batch = batch.to(
+                device,
+                non_blocking=args.non_blocking,
+            )
         with profile_section("total_sac_update_ms"):
             sac_update(
                 **state,
@@ -246,6 +261,7 @@ def main():
         args.sequence_length,
         args.nodes,
         args.valid_nodes,
+        use_union_history_collate=args.union_history,
     )
     state = build_training_state(device, args.sequence_length, args)
     profiler = TrainingProfiler(
@@ -302,6 +318,8 @@ def main():
         "skip_padding": args.skip_padding,
         "trim_nodes": args.trim_nodes,
         "reuse_q_forward": args.reuse_q_forward,
+        "union_history": args.union_history,
+        "non_blocking": args.non_blocking,
         "workers": args.workers,
         "warmup_updates": args.warmup_updates,
         "measured_updates": profiler.measured_updates,
