@@ -59,11 +59,12 @@ class Runner(object):
     ):
         self.meta_agent_id = meta_agent_id
         self.use_mamba = USE_MAMBA if use_mamba is None else use_mamba
-        self.use_rollout_history_cache = (
-            USE_ROLLOUT_HISTORY_CACHE
-            if use_rollout_history_cache is None
-            else use_rollout_history_cache
-        )
+        if use_rollout_history_cache is None:
+            self.use_rollout_history_cache = (
+                USE_ROLLOUT_HISTORY_CACHE and self.use_mamba
+            )
+        else:
+            self.use_rollout_history_cache = use_rollout_history_cache
         if self.use_rollout_history_cache and not self.use_mamba:
             raise ValueError(
                 "USE_ROLLOUT_HISTORY_CACHE=True requires USE_MAMBA=True"
@@ -87,6 +88,8 @@ class Runner(object):
             mamba_expand=MAMBA_EXPAND,
             fusion_hidden_dim=FUSION_HIDDEN_DIM,
             action_embedding_dim=ACTION_EMBEDDING_DIM,
+            history_graph_batch_size=HISTORY_GRAPH_BATCH_SIZE,
+            skip_padded_history_graphs=SKIP_PADDED_HISTORY_GRAPHS,
         )
         self.local_network.to(self.device)
         self.policy_version = 0

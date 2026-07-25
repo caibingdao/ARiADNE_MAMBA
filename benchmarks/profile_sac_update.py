@@ -83,6 +83,7 @@ def parse_args():
     parser.add_argument("--checkpoint", type=parse_bool, default=True)
     parser.add_argument("--bf16", type=parse_bool, default=False)
     parser.add_argument("--graph-batch-size", type=int, default=16)
+    parser.add_argument("--skip-padding", type=parse_bool, default=False)
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--measured-updates", type=int, default=50)
@@ -163,9 +164,11 @@ def append_csv(path, row):
         writer.writerow(row)
 
 
-def build_training_state(device, sequence_length):
+def build_training_state(device, sequence_length, args):
     kwargs = network_kwargs()
     kwargs["mamba_seq_len"] = sequence_length
+    kwargs["history_graph_batch_size"] = args.graph_batch_size
+    kwargs["skip_padded_history_graphs"] = args.skip_padding
     policy = PolicyNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)
     q1 = QNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)
     q2 = QNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)
@@ -237,7 +240,7 @@ def main():
         args.nodes,
         args.valid_nodes,
     )
-    state = build_training_state(device, args.sequence_length)
+    state = build_training_state(device, args.sequence_length, args)
     profiler = TrainingProfiler(
         enabled=True,
         warmup_updates=args.warmup_updates,
@@ -289,7 +292,7 @@ def main():
         "checkpoint": args.checkpoint,
         "bf16": args.bf16,
         "graph_batch_size": args.graph_batch_size,
-        "skip_padding": False,
+        "skip_padding": args.skip_padding,
         "trim_nodes": False,
         "reuse_q_forward": False,
         "workers": args.workers,

@@ -23,6 +23,8 @@ def network_kwargs():
         "mamba_expand": MAMBA_EXPAND,
         "fusion_hidden_dim": FUSION_HIDDEN_DIM,
         "action_embedding_dim": ACTION_EMBEDDING_DIM,
+        "history_graph_batch_size": HISTORY_GRAPH_BATCH_SIZE,
+        "skip_padded_history_graphs": SKIP_PADDED_HISTORY_GRAPHS,
     }
 
 
