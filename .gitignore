@@ -1,0 +1,2 @@
+benchmarks/results/*.trace.json
+benchmarks/results/*.trace.json.gz
