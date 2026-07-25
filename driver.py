@@ -279,17 +279,25 @@ def sac_update(
     next_history=None,
     use_bf16=None,
     check_finite=None,
+    reuse_current_q_forward=None,
 ):
     """Run the original discrete SAC losses for exactly one sampled batch."""
     use_bf16 = USE_BF16 if use_bf16 is None else bool(use_bf16)
     check_finite = (
         CHECK_TRAIN_FINITE if check_finite is None else bool(check_finite)
     )
+    reuse_current_q_forward = (
+        REUSE_CURRENT_Q_FORWARD
+        if reuse_current_q_forward is None
+        else bool(reuse_current_q_forward)
+    )
     if use_bf16 and not torch.cuda.is_bf16_supported():
         raise RuntimeError("BF16 is not supported on this GPU")
 
     with profile_section("current_q_for_policy_ms"):
-        with torch.no_grad():
+        if reuse_current_q_forward:
+            q_net1_optimizer.zero_grad(set_to_none=True)
+            q_net2_optimizer.zero_grad(set_to_none=True)
             with learner_autocast(observation[0], use_bf16):
                 q_values1 = q_net1(
                     *observation,
@@ -299,9 +307,20 @@ def sac_update(
                     *observation,
                     history_batch=current_history,
                 )
-            q_values1 = q_values1.float()
-            q_values2 = q_values2.float()
-            q_values = torch.min(q_values1, q_values2)
+        else:
+            with torch.no_grad():
+                with learner_autocast(observation[0], use_bf16):
+                    q_values1 = q_net1(
+                        *observation,
+                        history_batch=current_history,
+                    )
+                    q_values2 = q_net2(
+                        *observation,
+                        history_batch=current_history,
+                    )
+        q_values1 = q_values1.float()
+        q_values2 = q_values2.float()
+        q_values = torch.min(q_values1, q_values2)
 
     with profile_section("policy_current_forward_ms"):
         with learner_autocast(observation[0], use_bf16):
@@ -363,16 +382,18 @@ def sac_update(
     mse_loss = nn.MSELoss()
 
     with profile_section("q1_forward_backward_ms"):
-        with learner_autocast(observation[0], use_bf16):
-            q_values1 = q_net1(
-                *observation,
-                history_batch=current_history,
-            )
-        q_values1 = q_values1.float()
+        if not reuse_current_q_forward:
+            with learner_autocast(observation[0], use_bf16):
+                q_values1 = q_net1(
+                    *observation,
+                    history_batch=current_history,
+                )
+            q_values1 = q_values1.float()
         q1 = torch.gather(q_values1, 1, action)
         q1_loss = mse_loss(q1, target_q_batch.detach()).mean()
 
-        q_net1_optimizer.zero_grad(set_to_none=True)
+        if not reuse_current_q_forward:
+            q_net1_optimizer.zero_grad(set_to_none=True)
         q1_loss.backward()
         q1_grad_norm = torch.nn.utils.clip_grad_norm_(
             q_net1.parameters(),
@@ -382,16 +403,18 @@ def sac_update(
         q_net1_optimizer.step()
 
     with profile_section("q2_forward_backward_ms"):
-        with learner_autocast(observation[0], use_bf16):
-            q_values2 = q_net2(
-                *observation,
-                history_batch=current_history,
-            )
-        q_values2 = q_values2.float()
+        if not reuse_current_q_forward:
+            with learner_autocast(observation[0], use_bf16):
+                q_values2 = q_net2(
+                    *observation,
+                    history_batch=current_history,
+                )
+            q_values2 = q_values2.float()
         q2 = torch.gather(q_values2, 1, action)
         q2_loss = mse_loss(q2, target_q_batch.detach()).mean()
 
-        q_net2_optimizer.zero_grad(set_to_none=True)
+        if not reuse_current_q_forward:
+            q_net2_optimizer.zero_grad(set_to_none=True)
         q2_loss.backward()
         q2_grad_norm = torch.nn.utils.clip_grad_norm_(
             q_net2.parameters(),

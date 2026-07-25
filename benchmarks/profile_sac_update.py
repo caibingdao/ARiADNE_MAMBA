@@ -85,6 +85,7 @@ def parse_args():
     parser.add_argument("--graph-batch-size", type=int, default=16)
     parser.add_argument("--skip-padding", type=parse_bool, default=False)
     parser.add_argument("--trim-nodes", type=parse_bool, default=False)
+    parser.add_argument("--reuse-q-forward", type=parse_bool, default=False)
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--measured-updates", type=int, default=50)
@@ -196,6 +197,7 @@ def build_training_state(device, sequence_length, args):
         "entropy_target": 0.05 * (-np.log(1 / K_SIZE)),
         "use_bf16": args.bf16,
         "check_finite": True,
+        "reuse_current_q_forward": args.reuse_q_forward,
     }
 
 
@@ -299,7 +301,7 @@ def main():
         "graph_batch_size": args.graph_batch_size,
         "skip_padding": args.skip_padding,
         "trim_nodes": args.trim_nodes,
-        "reuse_q_forward": False,
+        "reuse_q_forward": args.reuse_q_forward,
         "workers": args.workers,
         "warmup_updates": args.warmup_updates,
         "measured_updates": profiler.measured_updates,
