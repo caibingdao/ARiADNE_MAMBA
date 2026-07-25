@@ -90,6 +90,7 @@ def parse_args():
     parser.add_argument("--reuse-q-forward", type=parse_bool, default=False)
     parser.add_argument("--union-history", type=parse_bool, default=False)
     parser.add_argument("--non-blocking", type=parse_bool, default=False)
+    parser.add_argument("--kineto", type=parse_bool, default=True)
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--warmup-updates", type=int, default=20)
     parser.add_argument("--measured-updates", type=int, default=50)
@@ -273,29 +274,30 @@ def main():
     )
     trace_path = args.output.with_suffix(".trace.json")
     oom = False
-    notes = (
-        "Phase-1 baseline: checkpoint/bf16/graph-batch switches are "
-        "recorded but become active in later commits."
-    )
+    notes = "Kineto trace enabled" if args.kineto else "CUDA Event timing"
 
     try:
         for _ in range(args.warmup_updates):
             run_update(replay, args, device, state, profiler)
 
-        activities = [torch.profiler.ProfilerActivity.CPU]
-        if torch.cuda.is_available():
-            activities.append(torch.profiler.ProfilerActivity.CUDA)
-        with torch.profiler.profile(
-            activities=activities,
-            profile_memory=True,
-            record_shapes=False,
-            with_stack=False,
-        ) as kineto:
+        if args.kineto:
+            activities = [torch.profiler.ProfilerActivity.CPU]
+            if torch.cuda.is_available():
+                activities.append(torch.profiler.ProfilerActivity.CUDA)
+            with torch.profiler.profile(
+                activities=activities,
+                profile_memory=True,
+                record_shapes=False,
+                with_stack=False,
+            ) as kineto:
+                for _ in range(args.measured_updates):
+                    run_update(replay, args, device, state, profiler)
+                    kineto.step()
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            kineto.export_chrome_trace(str(trace_path))
+        else:
             for _ in range(args.measured_updates):
                 run_update(replay, args, device, state, profiler)
-                kineto.step()
-        trace_path.parent.mkdir(parents=True, exist_ok=True)
-        kineto.export_chrome_trace(str(trace_path))
     except torch.cuda.OutOfMemoryError as exc:
         oom = True
         notes = f"OOM: {str(exc).replace(chr(10), ' ')}"
@@ -348,7 +350,7 @@ def main():
     }
     append_csv(args.output, row)
     print(json.dumps(row, indent=2, ensure_ascii=False))
-    if not oom:
+    if not oom and args.kineto:
         print(f"trace: {trace_path}")
 
 
