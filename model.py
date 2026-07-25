@@ -242,6 +242,7 @@ class TemporalFusionNetwork(nn.Module):
         history_graph_batch_size,
         skip_padded_history_graphs,
         trim_history_graph_nodes,
+        use_history_checkpoint,
     ):
         self.use_mamba = bool(use_mamba)
         self.mamba_seq_len = mamba_seq_len
@@ -258,6 +259,7 @@ class TemporalFusionNetwork(nn.Module):
             graph_batch_size=history_graph_batch_size,
             skip_padded_history_graphs=skip_padded_history_graphs,
             trim_history_graph_nodes=trim_history_graph_nodes,
+            use_history_checkpoint=use_history_checkpoint,
         )
         self.mamba_encoder = MambaTemporalEncoder(
             d_model=mamba_d_model,
@@ -381,6 +383,7 @@ class PolicyNet(TemporalFusionNetwork):
         history_graph_batch_size=16,
         skip_padded_history_graphs=False,
         trim_history_graph_nodes=False,
+        use_history_checkpoint=True,
     ):
         super(PolicyNet, self).__init__()
 
@@ -408,6 +411,7 @@ class PolicyNet(TemporalFusionNetwork):
             history_graph_batch_size=history_graph_batch_size,
             skip_padded_history_graphs=skip_padded_history_graphs,
             trim_history_graph_nodes=trim_history_graph_nodes,
+            use_history_checkpoint=use_history_checkpoint,
         )
 
     def encode_graph(self, node_inputs, node_padding_mask, edge_mask):
@@ -575,6 +579,7 @@ class QNet(TemporalFusionNetwork):
         history_graph_batch_size=16,
         skip_padded_history_graphs=False,
         trim_history_graph_nodes=False,
+        use_history_checkpoint=True,
     ):
         super(QNet, self).__init__()
 
@@ -601,6 +606,7 @@ class QNet(TemporalFusionNetwork):
             history_graph_batch_size=history_graph_batch_size,
             skip_padded_history_graphs=skip_padded_history_graphs,
             trim_history_graph_nodes=trim_history_graph_nodes,
+            use_history_checkpoint=use_history_checkpoint,
         )
 
     def encode_graph(self, node_inputs, node_padding_mask, edge_mask):

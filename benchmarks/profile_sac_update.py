@@ -171,6 +171,7 @@ def build_training_state(device, sequence_length, args):
     kwargs["history_graph_batch_size"] = args.graph_batch_size
     kwargs["skip_padded_history_graphs"] = args.skip_padding
     kwargs["trim_history_graph_nodes"] = args.trim_nodes
+    kwargs["use_history_checkpoint"] = args.checkpoint
     policy = PolicyNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)
     q1 = QNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)
     q2 = QNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)

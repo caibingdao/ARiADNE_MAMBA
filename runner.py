@@ -91,6 +91,7 @@ class Runner(object):
             history_graph_batch_size=HISTORY_GRAPH_BATCH_SIZE,
             skip_padded_history_graphs=SKIP_PADDED_HISTORY_GRAPHS,
             trim_history_graph_nodes=TRIM_HISTORY_GRAPH_NODES,
+            use_history_checkpoint=USE_HISTORY_CHECKPOINT,
         )
         self.local_network.to(self.device)
         self.policy_version = 0

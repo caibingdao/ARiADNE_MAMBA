@@ -22,6 +22,7 @@ class HistoryStateEncoder(nn.Module):
         graph_batch_size: int = 16,
         skip_padded_history_graphs: bool = False,
         trim_history_graph_nodes: bool = False,
+        use_history_checkpoint: bool = True,
     ):
         super().__init__()
         if graph_embedding_dim <= 0:
@@ -47,6 +48,7 @@ class HistoryStateEncoder(nn.Module):
             skip_padded_history_graphs
         )
         self.trim_history_graph_nodes = bool(trim_history_graph_nodes)
+        self.use_history_checkpoint = bool(use_history_checkpoint)
 
         self.action_projection = nn.Linear(
             graph_embedding_dim,
@@ -279,7 +281,11 @@ class HistoryStateEncoder(nn.Module):
                     chunk_current_edge,
                     chunk_actions,
                 )
-            if torch.is_grad_enabled() and graph_model.training:
+            if (
+                self.use_history_checkpoint
+                and torch.is_grad_enabled()
+                and graph_model.training
+            ):
                 graph_chunk, action_chunk = checkpoint(
                     encode_chunk,
                     *chunk_inputs,
