@@ -285,7 +285,7 @@ def sac_update(
     ).mean()
 
     with profile_section("policy_backward_ms"):
-        policy_optimizer.zero_grad()
+        policy_optimizer.zero_grad(set_to_none=True)
         policy_loss.backward()
         policy_grad_norm = torch.nn.utils.clip_grad_norm_(
             policy_net.parameters(),
@@ -329,7 +329,7 @@ def sac_update(
         q1 = torch.gather(q_values1, 1, action)
         q1_loss = mse_loss(q1, target_q_batch.detach()).mean()
 
-        q_net1_optimizer.zero_grad()
+        q_net1_optimizer.zero_grad(set_to_none=True)
         q1_loss.backward()
         q1_grad_norm = torch.nn.utils.clip_grad_norm_(
             q_net1.parameters(),
@@ -346,7 +346,7 @@ def sac_update(
         q2 = torch.gather(q_values2, 1, action)
         q2_loss = mse_loss(q2, target_q_batch.detach()).mean()
 
-        q_net2_optimizer.zero_grad()
+        q_net2_optimizer.zero_grad(set_to_none=True)
         q2_loss.backward()
         q2_grad_norm = torch.nn.utils.clip_grad_norm_(
             q_net2.parameters(),
@@ -361,7 +361,7 @@ def sac_update(
     ).mean()
 
     with profile_section("alpha_backward_ms"):
-        log_alpha_optimizer.zero_grad()
+        log_alpha_optimizer.zero_grad(set_to_none=True)
         alpha_loss.backward()
         log_alpha_optimizer.step()
 
