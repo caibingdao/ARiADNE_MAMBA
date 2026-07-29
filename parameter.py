@@ -2,7 +2,7 @@
 USE_MAMBA = True
 FOLDER_NAME = 'ariadne1'
 RUN_FOLDER_NAME = (
-    f'{FOLDER_NAME}_mamba' if USE_MAMBA else FOLDER_NAME
+    f'{FOLDER_NAME}_mamba_1.1' if USE_MAMBA else FOLDER_NAME
 )
 model_path = f'model/{RUN_FOLDER_NAME}'
 train_path = f'train/{RUN_FOLDER_NAME}'
@@ -10,7 +10,7 @@ gifs_path = f'gifs/{RUN_FOLDER_NAME}'
 
 # save training data
 SUMMARY_WINDOW = 32  # how many training steps before writing data to tensorboard
-LOAD_MODEL =True  # do you want to load the model trained before
+LOAD_MODEL = True  # do you want to load the model trained before
 SAVE_IMG_GAP = 100  # how many episodes before saving a gif
 # map and planning resolution
 CELL_SIZE = 0.4  # meter, your map resolution
@@ -34,7 +34,7 @@ UPDATING_MAP_SIZE = 4 * SENSOR_RANGE + 4 * NODE_RESOLUTION  # nodes outside this
 MAX_EPISODE_STEP = 128
 REPLAY_SIZE = 3000
 MINIMUM_BUFFER_SIZE = 2000
-BATCH_SIZE = 16
+BATCH_SIZE = 32
 LR = 1e-5
 GAMMA = 1
 NUM_META_AGENT = 4  # configurable Ray rollout worker count
@@ -68,7 +68,7 @@ K_SIZE = 25  # the number of neighboring nodes, fixed
 NODE_PADDING_SIZE = 360  # the number of nodes will be padded to this value, need it for batch training
 
 # GPU usage
-USE_GPU = False  # do you want to collect training data using GPUs (better not)
+USE_GPU = True  # do you want to collect training data using GPUs (better not)
 USE_GPU_GLOBAL = True  # do you want to train the network using GPUs
 ENABLE_MULTI_GPU_DATA_PARALLEL = False
 
