@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+
+.vscode/
+
+# Runtime and training outputs
+model/
+train/
+gifs/
+wandb/
+runs/
+events.out.tfevents.*
+*.pth
+*.pt
+*.ckpt
+*.log
+
+# Profiling and benchmark outputs
+benchmarks/results/
