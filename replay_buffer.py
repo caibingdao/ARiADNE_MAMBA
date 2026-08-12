@@ -38,6 +38,7 @@ class TrajectoryStep:
     delta_frontier: int
     done: bool
     step_index: int
+    is_recovery_action: bool = False
 
     def __post_init__(self):
         if len(self.observation) != 6 or len(self.next_observation) != 6:
@@ -48,6 +49,8 @@ class TrajectoryStep:
             )
         if self.step_index < 0:
             raise ValueError("step_index must be non-negative")
+        if not isinstance(self.is_recovery_action, bool):
+            raise TypeError("is_recovery_action must be a bool")
 
 
 @dataclass
@@ -79,6 +82,7 @@ class SequenceBatch:
     dones: torch.Tensor
     episode_ids: torch.Tensor
     start_steps: torch.Tensor
+    is_recovery_actions: torch.Tensor
 
     @property
     def batch_size(self):
@@ -102,6 +106,7 @@ class SequenceBatch:
             dones=self.dones.to(device),
             episode_ids=self.episode_ids.to(device),
             start_steps=self.start_steps.to(device),
+            is_recovery_actions=self.is_recovery_actions.to(device),
         )
 
 
@@ -247,6 +252,7 @@ class AlignedTransitionBatch(NamedTuple):
     next_history: HistorySequenceBatch
     episode_ids: torch.Tensor
     step_indices: torch.Tensor
+    is_recovery_actions: torch.Tensor
     union_history: Optional[UnionHistoryBatch] = None
 
     @property
@@ -289,6 +295,10 @@ class AlignedTransitionBatch(NamedTuple):
                 non_blocking=non_blocking,
             ),
             step_indices=self.step_indices.to(
+                device,
+                non_blocking=non_blocking,
+            ),
+            is_recovery_actions=self.is_recovery_actions.to(
                 device,
                 non_blocking=non_blocking,
             ),
@@ -634,6 +644,10 @@ class TrajectoryReplayBuffer:
                 [step_index for _, step_index in selected],
                 dtype=torch.long,
             ),
+            is_recovery_actions=torch.tensor(
+                [step.is_recovery_action for step in steps],
+                dtype=torch.bool,
+            ).reshape(-1, 1, 1),
             union_history=union_history,
         )
 
@@ -690,6 +704,13 @@ class TrajectoryReplayBuffer:
             [start for _, start in selected],
             dtype=torch.long,
         )
+        is_recovery_actions = torch.tensor(
+            [
+                [step.is_recovery_action for step in steps]
+                for steps in step_windows
+            ],
+            dtype=torch.bool,
+        ).unsqueeze(-1)
 
         return SequenceBatch(
             observations=observations,
@@ -702,6 +723,7 @@ class TrajectoryReplayBuffer:
             dones=dones,
             episode_ids=episode_ids,
             start_steps=start_steps,
+            is_recovery_actions=is_recovery_actions,
         )
 
 

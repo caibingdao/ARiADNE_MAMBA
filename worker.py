@@ -4,6 +4,7 @@ from env import Env
 from agent import Agent
 from utils import *
 from model import PolicyNet
+from local_revisit_recovery import LocalRevisitDetector
 from replay_buffer import (
     EpisodeTrajectory,
     TrajectoryStep,
@@ -38,7 +39,7 @@ class Worker:
 
         self.episode_buffer = []
         self.perf_metrics = dict()
-        for i in range(15):
+        for i in range(16):
             self.episode_buffer.append([])
 
         self.use_mamba = getattr(policy_net, "use_mamba", False)
@@ -52,8 +53,21 @@ class Worker:
                 "Rollout history cache requires a Mamba policy"
             )
         self.robot_heading = 0.0
+        self.local_revisit = LocalRevisitDetector(
+            enabled=USE_LOCAL_REVISIT_RECOVERY,
+            history_length=LOCAL_REVISIT_HISTORY_LENGTH,
+            graph_radius=LOCAL_REVISIT_GRAPH_RADIUS,
+            score_threshold=LOCAL_REVISIT_SCORE_THRESHOLD,
+            exit_threshold=LOCAL_REVISIT_EXIT_THRESHOLD,
+            progress_window=LOCAL_REVISIT_PROGRESS_WINDOW,
+            coverage_threshold=LOCAL_REVISIT_COVERAGE_THRESHOLD,
+            trigger_steps=LOCAL_REVISIT_TRIGGER_STEPS,
+        )
+        self.recovery_diagnostics = []
 
     def run_episode(self):
+        self.local_revisit.reset()
+        self.recovery_diagnostics = []
         if self.rollout_history_cache is not None:
             parameter = next(self.robot.policy_net.parameters())
             self.rollout_history_cache.start_episode(
@@ -109,7 +123,26 @@ class Worker:
             )
 
             rollout_context = None
-            if self.rollout_history_cache is not None:
+            recovery = self.local_revisit.begin_step(
+                self.robot.location,
+                self.robot.node_manager,
+            )
+            is_recovery_action = recovery.is_recovery_action
+            if is_recovery_action:
+                next_location = recovery.next_waypoint
+                action_index = self.robot.action_index_for_waypoint(
+                    observation,
+                    next_location,
+                )
+                if self.rollout_history_cache is not None:
+                    rollout_context = self.robot.get_rollout_context_cached(
+                        observation,
+                        history_cache=self.rollout_history_cache,
+                        episode_id=self.global_step,
+                        policy_version=self.policy_version,
+                        decision_step=i,
+                    )
+            elif self.rollout_history_cache is not None:
                 (
                     next_location,
                     action_index,
@@ -137,6 +170,7 @@ class Worker:
                 )
             if not self.use_mamba:
                 self.save_action(action_index)
+                self.save_recovery_action(is_recovery_action)
 
             node = self.robot.node_manager.nodes_dict.find((self.robot.location[0], self.robot.location[1]))
             check = np.array(list(node.data.neighbor_set)).reshape(-1, 2)
@@ -158,6 +192,7 @@ class Worker:
             if not self.use_mamba:
                 self.save_next_observations(observation)
             delta_coverage = self.env.explored_rate - coverage_before
+            self.local_revisit.record_coverage_gain(delta_coverage)
             frontier_after = len(get_frontier_in_map(self.env.belief_info))
             delta_frontier = frontier_after - frontier_before
 
@@ -175,6 +210,7 @@ class Worker:
                         delta_frontier=int(delta_frontier),
                         done=bool(done),
                         step_index=i,
+                        is_recovery_action=is_recovery_action,
                     )
                 )
             if self.rollout_history_cache is not None:
@@ -200,8 +236,44 @@ class Worker:
                 )
             self.robot_heading = float(next_heading)
 
+            debug_state = self.local_revisit.debug_state()
+            recovery_log = {
+                "step": i,
+                "revisit_score": debug_state["revisit_score"],
+                "recent_mean_coverage_gain": debug_state[
+                    "recent_mean_coverage_gain"
+                ],
+                "revisit_trigger_counter": debug_state[
+                    "revisit_trigger_counter"
+                ],
+                "recovery_mode": debug_state["recovery_mode"],
+                "recovery_trigger_count": debug_state[
+                    "recovery_trigger_count"
+                ],
+                "recovery_steps": debug_state["recovery_steps"],
+                "escape_target": debug_state["escape_target"],
+                "escape_path_length": debug_state["escape_path_length"],
+                "is_recovery_action": is_recovery_action,
+            }
+            self.recovery_diagnostics.append(recovery_log)
+            if LOCAL_REVISIT_DEBUG_VISUALIZATION:
+                print(
+                    "local revisit: "
+                    f"step={i} "
+                    f"score={recovery.revisit_score:.3f} "
+                    "coverage_gain="
+                    f"{recovery.recent_mean_coverage_gain:.6f} "
+                    f"counter={recovery.revisit_trigger_counter} "
+                    f"recovery={recovery.recovery_mode} "
+                    f"target={recovery.escape_target} "
+                    f"path_length={recovery.escape_path_length}"
+                )
+
             if self.save_image:
-                self.robot.plot_env()
+                self.robot.plot_env(
+                    self.local_revisit.debug_state()
+                    if LOCAL_REVISIT_DEBUG_VISUALIZATION else None
+                )
                 self.env.plot_env(i+1)
 
             if done:
@@ -211,6 +283,26 @@ class Worker:
         self.perf_metrics['travel_dist'] = self.env.travel_dist
         self.perf_metrics['explored_rate'] = self.env.explored_rate
         self.perf_metrics['success_rate'] = done
+        episode_steps = len(self.recovery_diagnostics)
+        self.perf_metrics['total_recovery_triggers'] = (
+            self.local_revisit.recovery_trigger_count
+        )
+        self.perf_metrics['total_recovery_steps'] = (
+            self.local_revisit.recovery_steps
+        )
+        self.perf_metrics['recovery_step_ratio'] = (
+            self.local_revisit.recovery_steps / episode_steps
+            if episode_steps else 0.0
+        )
+        self.perf_metrics['revisit_score'] = self.local_revisit.revisit_score
+        self.perf_metrics['recent_mean_coverage_gain'] = (
+            self.local_revisit.recent_mean_coverage_gain
+        )
+        self.perf_metrics['revisit_trigger_counter'] = (
+            self.local_revisit.trigger_counter
+        )
+        self.perf_metrics['recovery_mode'] = self.local_revisit.recovery_mode
+        self.perf_metrics['recovery_diagnostics'] = self.recovery_diagnostics
 
         # save gif
         if self.save_image:
@@ -231,6 +323,13 @@ class Worker:
     def save_reward_done(self, reward, done):
         self.episode_buffer[7] += torch.FloatTensor([reward]).reshape(1, 1, 1).to(self.device)
         self.episode_buffer[8] += torch.tensor([int(done)]).reshape(1, 1, 1).to(self.device)
+
+    def save_recovery_action(self, is_recovery_action):
+        self.episode_buffer[15] += torch.tensor(
+            [bool(is_recovery_action)],
+            dtype=torch.bool,
+            device=self.device,
+        ).reshape(1, 1, 1)
 
     def save_next_observations(self, observation):
         node_inputs, node_padding_mask, edge_mask, current_index, current_edge, edge_padding_mask = observation

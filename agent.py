@@ -266,7 +266,52 @@ class Agent:
 
         return next_position, action_index, rollout_context
 
-    def plot_env(self):
+    def get_rollout_context_cached(
+        self,
+        observation,
+        history_cache,
+        episode_id,
+        policy_version,
+        decision_step,
+    ):
+        """Encode a state for history bookkeeping without sampling an action."""
+        parameter = next(self.policy_net.parameters())
+        cached_history = history_cache.get_sequence(
+            episode_id=episode_id,
+            policy_version=policy_version,
+            decision_step=decision_step,
+            device=parameter.device,
+            dtype=parameter.dtype,
+            use_mamba=self.policy_net.use_mamba,
+        )
+        with torch.no_grad():
+            _, rollout_context = self.policy_net(
+                *observation,
+                cached_history=cached_history,
+                return_rollout_context=True,
+            )
+        return rollout_context
+
+    def action_index_for_waypoint(self, observation, waypoint):
+        """Return the policy candidate index for an externally selected neighbor."""
+        _, _, _, _, current_edge, edge_padding_mask = observation
+        waypoint = np.asarray(waypoint, dtype=float).reshape(2)
+        candidate_indices = current_edge[0, :, 0].detach().cpu().numpy()
+        padded = edge_padding_mask[0, 0].detach().cpu().numpy().astype(bool)
+        for action_index, (node_index, is_padded) in enumerate(
+            zip(candidate_indices, padded)
+        ):
+            if is_padded:
+                continue
+            if np.array_equal(self.node_coords[node_index], waypoint):
+                return torch.tensor(
+                    [action_index],
+                    dtype=torch.long,
+                    device=self.device,
+                )
+        raise ValueError(f"Recovery waypoint {waypoint.tolist()} is not a neighbor")
+
+    def plot_env(self, recovery_debug=None):
         plt.switch_backend('agg')
 
         plt.figure(figsize=(18, 5))
@@ -288,6 +333,40 @@ class Agent:
                 end = (np.array(neighbor_coords) - coords) / 2 + coords
                 plt.plot((np.array([coords[0], end[0]]) - self.map_info.map_origin_x) / self.cell_size,
                                (np.array([coords[1], end[1]]) - self.map_info.map_origin_y) / self.cell_size, 'tan', zorder=1)
+        if recovery_debug is not None:
+            neighborhood = recovery_debug.get("neighborhood", [])
+            history = recovery_debug.get("history", [])
+            path = recovery_debug.get("escape_path", [])
+            target = recovery_debug.get("escape_target")
+            if neighborhood:
+                cells = get_cell_position_from_coords(
+                    np.asarray(neighborhood), self.map_info
+                ).reshape(-1, 2)
+                plt.scatter(
+                    cells[:, 0], cells[:, 1],
+                    facecolors='none', edgecolors='c', s=80, zorder=4,
+                )
+            if history:
+                cells = get_cell_position_from_coords(
+                    np.asarray(history), self.map_info
+                ).reshape(-1, 2)
+                plt.scatter(cells[:, 0], cells[:, 1], c='b', marker='x', zorder=4)
+            if path:
+                cells = get_cell_position_from_coords(
+                    np.asarray(path), self.map_info
+                ).reshape(-1, 2)
+                plt.plot(cells[:, 0], cells[:, 1], c='orange', linewidth=3, zorder=4)
+            if target is not None:
+                cell = get_cell_position_from_coords(
+                    np.asarray(target), self.map_info
+                )
+                plt.scatter(cell[0], cell[1], c='orange', marker='*', s=180, zorder=5)
+            plt.title(
+                "revisit={:.2f} recovery={}".format(
+                    recovery_debug.get("revisit_score", 0.0),
+                    recovery_debug.get("recovery_mode", False),
+                )
+            )
 
         plt.subplot(1, 3, 3)
         plt.imshow(self.map_info.map, cmap='gray')
