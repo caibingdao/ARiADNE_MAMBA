@@ -10,8 +10,6 @@ from models.mamba_encoder import (
     _MAMBA_IMPORT_ERROR,
 )
 from parameter import (
-    ACTION_EMBEDDING_DIM,
-    EMBEDDING_DIM,
     TEMPORAL_SEQUENCE_LENGTH,
     TEMPORAL_TOKEN_DIM,
 )
@@ -151,14 +149,11 @@ class MambaTemporalEncoderTest(unittest.TestCase):
         ).to(next(runner.local_network.parameters()).device)
 
         history_encoder = HistoryStateEncoder(
-            graph_embedding_dim=EMBEDDING_DIM,
-            action_embedding_dim=ACTION_EMBEDDING_DIM,
             token_dim=TEMPORAL_TOKEN_DIM,
         ).to(next(runner.local_network.parameters()).device)
         with torch.no_grad():
-            temporal_tokens = history_encoder.encode_sequence(
-                runner.local_network,
-                sequence_batch,
+            temporal_tokens = history_encoder(
+                sequence_batch.temporal_features
             )
         temporal_tokens = temporal_tokens.to(self.device).requires_grad_(True)
 

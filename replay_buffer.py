@@ -5,6 +5,7 @@ from typing import Deque, List, NamedTuple, Optional, Sequence, Tuple
 
 import torch
 
+from temporal_features import RAW_TEMPORAL_FEATURE_DIM
 from training_profiler import profile_section
 
 
@@ -33,19 +34,20 @@ class TrajectoryStep:
     action: int
     reward: float
     next_observation: Observation
-    robot_pose: torch.Tensor
-    delta_coverage: float
-    delta_frontier: int
+    temporal_feature: torch.Tensor
     done: bool
     step_index: int
 
     def __post_init__(self):
         if len(self.observation) != 6 or len(self.next_observation) != 6:
             raise ValueError("Trajectory observations must contain 6 tensors")
-        if self.robot_pose.shape != (3,):
+        if self.temporal_feature.shape != (RAW_TEMPORAL_FEATURE_DIM,):
             raise ValueError(
-                f"robot_pose must have shape (3,), got {tuple(self.robot_pose.shape)}"
+                "temporal_feature must have shape (9,), got "
+                f"{tuple(self.temporal_feature.shape)}"
             )
+        if not torch.isfinite(self.temporal_feature).all():
+            raise ValueError("temporal_feature must contain only finite values")
         if self.step_index < 0:
             raise ValueError("step_index must be non-negative")
 
@@ -73,9 +75,7 @@ class SequenceBatch:
     actions: torch.Tensor
     rewards: torch.Tensor
     next_observations: Observation
-    robot_pose: torch.Tensor
-    delta_coverage: torch.Tensor
-    delta_frontier: torch.Tensor
+    temporal_features: torch.Tensor
     dones: torch.Tensor
     episode_ids: torch.Tensor
     start_steps: torch.Tensor
@@ -96,9 +96,7 @@ class SequenceBatch:
             next_observations=tuple(
                 tensor.to(device) for tensor in self.next_observations
             ),
-            robot_pose=self.robot_pose.to(device),
-            delta_coverage=self.delta_coverage.to(device),
-            delta_frontier=self.delta_frontier.to(device),
+            temporal_features=self.temporal_features.to(device),
             dones=self.dones.to(device),
             episode_ids=self.episode_ids.to(device),
             start_steps=self.start_steps.to(device),
@@ -108,40 +106,23 @@ class SequenceBatch:
 class HistorySequenceBatch(NamedTuple):
     """A left-padded history ending immediately before a decision state."""
 
-    observations: Observation
-    actions: torch.Tensor
-    rewards: torch.Tensor
-    robot_pose: torch.Tensor
-    delta_coverage: torch.Tensor
-    delta_frontier: torch.Tensor
+    raw_features: torch.Tensor
     padding_mask: torch.Tensor
     episode_ids: torch.Tensor
     decision_steps: torch.Tensor
 
     @property
     def batch_size(self):
-        return self.actions.size(0)
+        return self.raw_features.size(0)
 
     @property
     def sequence_length(self):
-        return self.actions.size(1)
+        return self.raw_features.size(1)
 
     def to(self, device, non_blocking=False):
         return HistorySequenceBatch(
-            observations=tuple(
-                tensor.to(device, non_blocking=non_blocking)
-                for tensor in self.observations
-            ),
-            actions=self.actions.to(device, non_blocking=non_blocking),
-            rewards=self.rewards.to(device, non_blocking=non_blocking),
-            robot_pose=self.robot_pose.to(device, non_blocking=non_blocking),
-            delta_coverage=self.delta_coverage.to(
-                device,
-                non_blocking=non_blocking,
-            ),
-            delta_frontier=self.delta_frontier.to(
-                device,
-                non_blocking=non_blocking,
+            raw_features=self.raw_features.to(
+                device, non_blocking=non_blocking
             ),
             padding_mask=self.padding_mask.to(
                 device,
@@ -161,39 +142,20 @@ class HistorySequenceBatch(NamedTuple):
 class UnionHistoryBatch(NamedTuple):
     """One L+1 window whose adjacent views form current and next history."""
 
-    observations: Observation
-    actions: torch.Tensor
-    rewards: torch.Tensor
-    robot_pose: torch.Tensor
-    delta_coverage: torch.Tensor
-    delta_frontier: torch.Tensor
+    raw_features: torch.Tensor
     padding_mask: torch.Tensor
     episode_ids: torch.Tensor
     transition_steps: torch.Tensor
 
     def split(self):
         common_current = {
-            "observations": tuple(
-                tensor[:, :-1] for tensor in self.observations
-            ),
-            "actions": self.actions[:, :-1],
-            "rewards": self.rewards[:, :-1],
-            "robot_pose": self.robot_pose[:, :-1],
-            "delta_coverage": self.delta_coverage[:, :-1],
-            "delta_frontier": self.delta_frontier[:, :-1],
+            "raw_features": self.raw_features[:, :-1],
             "padding_mask": self.padding_mask[:, :-1],
             "episode_ids": self.episode_ids,
             "decision_steps": self.transition_steps,
         }
         common_next = {
-            "observations": tuple(
-                tensor[:, 1:] for tensor in self.observations
-            ),
-            "actions": self.actions[:, 1:],
-            "rewards": self.rewards[:, 1:],
-            "robot_pose": self.robot_pose[:, 1:],
-            "delta_coverage": self.delta_coverage[:, 1:],
-            "delta_frontier": self.delta_frontier[:, 1:],
+            "raw_features": self.raw_features[:, 1:],
             "padding_mask": self.padding_mask[:, 1:],
             "episode_ids": self.episode_ids,
             "decision_steps": self.transition_steps + 1,
@@ -205,20 +167,8 @@ class UnionHistoryBatch(NamedTuple):
 
     def to(self, device, non_blocking=False):
         return UnionHistoryBatch(
-            observations=tuple(
-                tensor.to(device, non_blocking=non_blocking)
-                for tensor in self.observations
-            ),
-            actions=self.actions.to(device, non_blocking=non_blocking),
-            rewards=self.rewards.to(device, non_blocking=non_blocking),
-            robot_pose=self.robot_pose.to(device, non_blocking=non_blocking),
-            delta_coverage=self.delta_coverage.to(
-                device,
-                non_blocking=non_blocking,
-            ),
-            delta_frontier=self.delta_frontier.to(
-                device,
-                non_blocking=non_blocking,
+            raw_features=self.raw_features.to(
+                device, non_blocking=non_blocking
             ),
             padding_mask=self.padding_mask.to(
                 device,
@@ -469,12 +419,7 @@ class TrajectoryReplayBuffer:
     ) -> HistorySequenceBatch:
         """Build histories before each decision_step without crossing episodes."""
         history_rows = []
-        observation_rows = [[] for _ in range(6)]
-        actions = []
-        rewards = []
-        robot_pose = []
-        delta_coverage = []
-        delta_frontier = []
+        raw_feature_rows = []
         padding_masks = []
 
         for episode, decision_step in selected:
@@ -488,62 +433,23 @@ class TrajectoryReplayBuffer:
             padding_length = sequence_length - len(valid_steps)
             padding_mask = [True] * padding_length + [False] * len(valid_steps)
 
-            reference_observation = episode.steps[0].observation
-            zero_observation = cls._zero_observation(reference_observation)
-            for component_index in range(6):
-                values = [
-                    zero_observation[component_index]
-                    for _ in range(padding_length)
-                ]
-                values.extend(
-                    step.observation[component_index] for step in valid_steps
-                )
-                observation_rows[component_index].append(
-                    torch.stack(values, dim=0)
-                )
-
-            actions.append(
-                [0] * padding_length + [step.action for step in valid_steps]
-            )
-            rewards.append(
-                [0.0] * padding_length
-                + [step.reward for step in valid_steps]
-            )
-            robot_pose.append(
+            raw_feature_rows.append(
                 torch.stack(
-                    [torch.zeros(3, dtype=torch.float32)] * padding_length
-                    + [step.robot_pose.float() for step in valid_steps],
+                    [
+                        torch.zeros(
+                            RAW_TEMPORAL_FEATURE_DIM,
+                            dtype=torch.float32,
+                        )
+                    ] * padding_length
+                    + [step.temporal_feature.float() for step in valid_steps],
                     dim=0,
                 )
-            )
-            delta_coverage.append(
-                [0.0] * padding_length
-                + [step.delta_coverage for step in valid_steps]
-            )
-            delta_frontier.append(
-                [0] * padding_length
-                + [step.delta_frontier for step in valid_steps]
             )
             padding_masks.append(padding_mask)
             history_rows.append((episode.episode_id, decision_step))
 
-        observations = tuple(
-            torch.stack(component_rows, dim=0)
-            for component_rows in observation_rows
-        )
         return HistorySequenceBatch(
-            observations=observations,
-            actions=torch.tensor(actions, dtype=torch.long),
-            rewards=torch.tensor(rewards, dtype=torch.float32).unsqueeze(-1),
-            robot_pose=torch.stack(robot_pose, dim=0),
-            delta_coverage=torch.tensor(
-                delta_coverage,
-                dtype=torch.float32,
-            ).unsqueeze(-1),
-            delta_frontier=torch.tensor(
-                delta_frontier,
-                dtype=torch.long,
-            ).unsqueeze(-1),
+            raw_features=torch.stack(raw_feature_rows, dim=0),
             padding_mask=torch.tensor(padding_masks, dtype=torch.bool),
             episode_ids=torch.tensor(
                 [episode_id for episode_id, _ in history_rows],
@@ -576,12 +482,7 @@ class TrajectoryReplayBuffer:
                 sequence_length + 1,
             )
             union_history = UnionHistoryBatch(
-                observations=union_source.observations,
-                actions=union_source.actions,
-                rewards=union_source.rewards,
-                robot_pose=union_source.robot_pose,
-                delta_coverage=union_source.delta_coverage,
-                delta_frontier=union_source.delta_frontier,
+                raw_features=union_source.raw_features,
                 padding_mask=union_source.padding_mask,
                 episode_ids=union_source.episode_ids,
                 transition_steps=torch.tensor(
@@ -663,21 +564,16 @@ class TrajectoryReplayBuffer:
             [[step.reward for step in steps] for steps in step_windows],
             dtype=torch.float32,
         ).unsqueeze(-1)
-        robot_pose = torch.stack(
+        temporal_features = torch.stack(
             [
-                torch.stack([step.robot_pose for step in steps], dim=0)
+                torch.stack(
+                    [step.temporal_feature for step in steps],
+                    dim=0,
+                )
                 for steps in step_windows
             ],
             dim=0,
         ).float()
-        delta_coverage = torch.tensor(
-            [[step.delta_coverage for step in steps] for steps in step_windows],
-            dtype=torch.float32,
-        ).unsqueeze(-1)
-        delta_frontier = torch.tensor(
-            [[step.delta_frontier for step in steps] for steps in step_windows],
-            dtype=torch.long,
-        ).unsqueeze(-1)
         dones = torch.tensor(
             [[step.done for step in steps] for steps in step_windows],
             dtype=torch.bool,
@@ -696,9 +592,7 @@ class TrajectoryReplayBuffer:
             actions=actions,
             rewards=rewards,
             next_observations=next_observations,
-            robot_pose=robot_pose,
-            delta_coverage=delta_coverage,
-            delta_frontier=delta_frontier,
+            temporal_features=temporal_features,
             dones=dones,
             episode_ids=episode_ids,
             start_steps=start_steps,

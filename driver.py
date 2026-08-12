@@ -13,6 +13,24 @@ from parameter import *
 from training_profiler import TrainingProfiler, profile_section
 
 
+TEMPORAL_METRIC_NAMES = [
+    'mean_local_frontier_count',
+    'mean_local_frontier_persistence',
+    'mean_local_frontier_completion',
+    'mean_local_completion_reward',
+    'mean_delta_coverage',
+    'mean_delta_frontier',
+    'mean_step_distance',
+    'mean_abs_action_turn_angle',
+    'lambda_local_reward',
+]
+PERF_METRIC_NAMES = [
+    'travel_dist',
+    'success_rate',
+    'explored_rate',
+] + TEMPORAL_METRIC_NAMES
+
+
 def network_kwargs():
     return {
         "use_mamba": USE_MAMBA,
@@ -22,11 +40,6 @@ def network_kwargs():
         "mamba_d_conv": MAMBA_D_CONV,
         "mamba_expand": MAMBA_EXPAND,
         "fusion_hidden_dim": FUSION_HIDDEN_DIM,
-        "action_embedding_dim": ACTION_EMBEDDING_DIM,
-        "history_graph_batch_size": HISTORY_GRAPH_BATCH_SIZE,
-        "skip_padded_history_graphs": SKIP_PADDED_HISTORY_GRAPHS,
-        "trim_history_graph_nodes": TRIM_HISTORY_GRAPH_NODES,
-        "use_history_checkpoint": USE_HISTORY_CHECKPOINT,
     }
 
 
@@ -97,7 +110,8 @@ def validate_checkpoint_mode(checkpoint):
             "d_conv": MAMBA_D_CONV,
             "expand": MAMBA_EXPAND,
             "fusion_hidden_dim": FUSION_HIDDEN_DIM,
-            "action_embedding_dim": ACTION_EMBEDDING_DIM,
+            "raw_feature_dim": TEMPORAL_RAW_FEATURE_DIM,
+            "token_version": TEMPORAL_TOKEN_VERSION,
         }
         checkpoint_config = checkpoint.get("mamba_config")
         if checkpoint_config != expected_config:
@@ -253,7 +267,8 @@ def build_checkpoint(
             "d_conv": MAMBA_D_CONV,
             "expand": MAMBA_EXPAND,
             "fusion_hidden_dim": FUSION_HIDDEN_DIM,
-            "action_embedding_dim": ACTION_EMBEDDING_DIM,
+            "raw_feature_dim": TEMPORAL_RAW_FEATURE_DIM,
+            "token_version": TEMPORAL_TOKEN_VERSION,
         },
     }
 
@@ -624,7 +639,7 @@ def main():
         job_list.append(meta_agent.job.remote(weights_set, curr_episode))
 
     # initialize metric collector
-    metric_name = ['travel_dist', 'success_rate', 'explored_rate']
+    metric_name = PERF_METRIC_NAMES
     training_data = []
     perf_metrics = {}
     for n in metric_name:
@@ -846,7 +861,19 @@ def write_to_tensor_board(writer, tensorboard_data, curr_episode):
 
     tensorboard_data = np.array(tensorboard_data)
     tensorboard_data = list(np.nanmean(tensorboard_data, axis=0))
-    reward, value, policy_loss, q_value_loss, entropy, policy_grad_norm, q_value_grad_norm, log_alpha, alpha_loss, travel_dist, success_rate, explored_rate = tensorboard_data
+    (
+        reward,
+        value,
+        policy_loss,
+        q_value_loss,
+        entropy,
+        policy_grad_norm,
+        q_value_grad_norm,
+        log_alpha,
+        alpha_loss,
+        *perf_values,
+    ) = tensorboard_data
+    perf = dict(zip(PERF_METRIC_NAMES, perf_values))
 
     writer.add_scalar(tag='Losses/Value', scalar_value=value, global_step=curr_episode)
     writer.add_scalar(tag='Losses/Policy Loss', scalar_value=policy_loss, global_step=curr_episode)
@@ -857,9 +884,15 @@ def write_to_tensor_board(writer, tensorboard_data, curr_episode):
     writer.add_scalar(tag='Losses/Q Value Grad Norm', scalar_value=q_value_grad_norm, global_step=curr_episode)
     writer.add_scalar(tag='Losses/Log Alpha', scalar_value=log_alpha, global_step=curr_episode)
     writer.add_scalar(tag='Perf/Reward', scalar_value=reward, global_step=curr_episode)
-    writer.add_scalar(tag='Perf/Travel Distance', scalar_value=travel_dist, global_step=curr_episode)
-    writer.add_scalar(tag='Perf/Explored Rate', scalar_value=explored_rate, global_step=curr_episode)
-    writer.add_scalar(tag='Perf/Success Rate', scalar_value=success_rate, global_step=curr_episode)
+    writer.add_scalar(tag='Perf/Travel Distance', scalar_value=perf['travel_dist'], global_step=curr_episode)
+    writer.add_scalar(tag='Perf/Explored Rate', scalar_value=perf['explored_rate'], global_step=curr_episode)
+    writer.add_scalar(tag='Perf/Success Rate', scalar_value=perf['success_rate'], global_step=curr_episode)
+    for metric_name in TEMPORAL_METRIC_NAMES:
+        writer.add_scalar(
+            tag=f'Temporal/{metric_name}',
+            scalar_value=perf[metric_name],
+            global_step=curr_episode,
+        )
 
 
 if __name__ == "__main__":

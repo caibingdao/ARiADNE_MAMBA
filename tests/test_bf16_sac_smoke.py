@@ -55,50 +55,9 @@ def make_observation(batch_size, nodes=8, neighbors=3, device="cuda"):
 
 
 def make_history(batch_size, sequence_length, device="cuda"):
-    observations = make_observation(
-        batch_size * sequence_length,
-        device=device,
-    )
-    observations = tuple(
-        tensor.reshape(
-            batch_size,
-            sequence_length,
-            *tensor.shape[1:],
-        )
-        for tensor in observations
-    )
     return HistorySequenceBatch(
-        observations=observations,
-        actions=torch.zeros(
-            batch_size,
-            sequence_length,
-            dtype=torch.long,
-            device=device,
-        ),
-        rewards=torch.zeros(
-            batch_size,
-            sequence_length,
-            1,
-            device=device,
-        ),
-        robot_pose=torch.zeros(
-            batch_size,
-            sequence_length,
-            3,
-            device=device,
-        ),
-        delta_coverage=torch.zeros(
-            batch_size,
-            sequence_length,
-            1,
-            device=device,
-        ),
-        delta_frontier=torch.zeros(
-            batch_size,
-            sequence_length,
-            1,
-            dtype=torch.long,
-            device=device,
+        raw_features=torch.zeros(
+            batch_size, sequence_length, 9, device=device
         ),
         padding_mask=torch.zeros(
             batch_size,
@@ -127,10 +86,6 @@ class Bf16SacSmokeTest(unittest.TestCase):
             "mamba_d_conv": 4,
             "mamba_expand": 2,
             "fusion_hidden_dim": 32,
-            "action_embedding_dim": 8,
-            "history_graph_batch_size": 4,
-            "skip_padded_history_graphs": True,
-            "trim_history_graph_nodes": True,
         }
         policy = PolicyNet(4, 32, **kwargs).to(device)
         q1 = QNet(4, 32, **kwargs).to(device)

@@ -251,10 +251,9 @@ class Agent:
             use_mamba=self.policy_net.use_mamba,
         )
         with torch.no_grad():
-            logp, rollout_context = self.policy_net(
+            logp = self.policy_net(
                 *observation,
                 cached_history=cached_history,
-                return_rollout_context=True,
             )
 
         action_index = torch.multinomial(
@@ -264,7 +263,7 @@ class Agent:
         next_node_index = current_edge[0, action_index.item(), 0].item()
         next_position = self.node_coords[next_node_index]
 
-        return next_position, action_index, rollout_context
+        return next_position, action_index
 
     def plot_env(self):
         plt.switch_backend('agg')

@@ -214,7 +214,6 @@ class CheckpointCompatibilityTest(unittest.TestCase):
             "mamba_d_conv": 4,
             "mamba_expand": 2,
             "fusion_hidden_dim": 128,
-            "action_embedding_dim": 16,
         }
 
     def build_policy(self):

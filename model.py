@@ -5,7 +5,6 @@ import math
 from models.fusion import GraphMambaFusion
 from models.history_encoder import HistoryStateEncoder
 from models.mamba_encoder import MambaTemporalEncoder
-from models.rollout_history_cache import RolloutGraphContext
 
 
 # a pointer network layer for policy output
@@ -238,11 +237,6 @@ class TemporalFusionNetwork(nn.Module):
         mamba_d_conv,
         mamba_expand,
         fusion_hidden_dim,
-        action_embedding_dim,
-        history_graph_batch_size,
-        skip_padded_history_graphs,
-        trim_history_graph_nodes,
-        use_history_checkpoint,
     ):
         self.use_mamba = bool(use_mamba)
         self.mamba_seq_len = mamba_seq_len
@@ -253,13 +247,7 @@ class TemporalFusionNetwork(nn.Module):
             raise ValueError("mamba_seq_len must be positive")
 
         self.history_encoder = HistoryStateEncoder(
-            graph_embedding_dim=embedding_dim,
-            action_embedding_dim=action_embedding_dim,
             token_dim=mamba_d_model,
-            graph_batch_size=history_graph_batch_size,
-            skip_padded_history_graphs=skip_padded_history_graphs,
-            trim_history_graph_nodes=trim_history_graph_nodes,
-            use_history_checkpoint=use_history_checkpoint,
         )
         self.mamba_encoder = MambaTemporalEncoder(
             d_model=mamba_d_model,
@@ -331,10 +319,7 @@ class TemporalFusionNetwork(nn.Module):
                 f"got {history_batch.sequence_length}"
             )
 
-        temporal_tokens = self.history_encoder.encode_sequence(
-            self,
-            history_batch,
-        )
+        temporal_tokens = self.history_encoder.encode_sequence(history_batch)
         return self.mamba_encoder(
             temporal_tokens,
             padding_mask=history_batch.padding_mask,
@@ -379,11 +364,6 @@ class PolicyNet(TemporalFusionNetwork):
         mamba_d_conv=4,
         mamba_expand=2,
         fusion_hidden_dim=128,
-        action_embedding_dim=16,
-        history_graph_batch_size=16,
-        skip_padded_history_graphs=False,
-        trim_history_graph_nodes=False,
-        use_history_checkpoint=True,
     ):
         super(PolicyNet, self).__init__()
 
@@ -407,11 +387,6 @@ class PolicyNet(TemporalFusionNetwork):
             mamba_d_conv=mamba_d_conv,
             mamba_expand=mamba_expand,
             fusion_hidden_dim=fusion_hidden_dim,
-            action_embedding_dim=action_embedding_dim,
-            history_graph_batch_size=history_graph_batch_size,
-            skip_padded_history_graphs=skip_padded_history_graphs,
-            trim_history_graph_nodes=trim_history_graph_nodes,
-            use_history_checkpoint=use_history_checkpoint,
         )
 
     def encode_graph(self, node_inputs, node_padding_mask, edge_mask):
@@ -470,7 +445,6 @@ class PolicyNet(TemporalFusionNetwork):
         edge_padding_mask,
         history_batch=None,
         cached_history=None,
-        return_rollout_context=False,
     ):
         enhanced_node_feature = self.encode_graph(node_inputs, node_padding_mask, edge_mask)
         current_node_feature, enhanced_current_node_feature = self.decode_state(
@@ -479,86 +453,26 @@ class PolicyNet(TemporalFusionNetwork):
                                   enhanced_node_feature, current_edge, edge_padding_mask,
                                   history_batch, cached_history=cached_history)
 
-        if not return_rollout_context:
-            return logp
-        if not self.use_mamba:
-            raise RuntimeError(
-                "Rollout graph context requires use_mamba=True"
-            )
-        embedding_dim = enhanced_node_feature.size(-1)
-        graph_embedding = HistoryStateEncoder.pool_graph(
-            enhanced_node_feature,
-            node_padding_mask,
-        )
-        candidate_features = torch.gather(
-            enhanced_node_feature,
-            1,
-            current_edge.repeat(1, 1, embedding_dim),
-        )
-        rollout_context = RolloutGraphContext(
-            graph_embedding=graph_embedding.detach(),
-            candidate_features=candidate_features.detach(),
-        )
-        return logp, rollout_context
+        return logp
 
     @torch.no_grad()
     def finalize_rollout_history_token(
         self,
-        rollout_context,
-        action_index,
-        robot_pose,
-        reward,
-        delta_coverage,
-        delta_frontier,
+        raw_feature,
     ):
         if not self.use_mamba:
             raise RuntimeError(
                 "Rollout history token requires use_mamba=True"
             )
-        if not isinstance(rollout_context, RolloutGraphContext):
-            raise TypeError(
-                "rollout_context must be a RolloutGraphContext"
-            )
-
-        graph_embedding = rollout_context.graph_embedding
-        if graph_embedding.size(0) != 1:
-            raise ValueError("Rollout token finalization requires batch size 1")
-        action_feature = rollout_context.selected_action_feature(
-            int(action_index)
-        )
-        device = graph_embedding.device
-        dtype = graph_embedding.dtype
-        robot_pose = torch.as_tensor(
-            robot_pose,
-            device=device,
-            dtype=dtype,
-        ).reshape(1, 3)
-        reward = torch.as_tensor(
-            reward,
-            device=device,
-            dtype=dtype,
-        ).reshape(1, 1)
-        delta_coverage = torch.as_tensor(
-            delta_coverage,
-            device=device,
-            dtype=dtype,
-        ).reshape(1, 1)
-        delta_frontier = torch.as_tensor(
-            delta_frontier,
-            device=device,
-            dtype=dtype,
-        ).reshape(1, 1)
-        token = self.history_encoder(
-            graph_embedding=graph_embedding,
-            robot_pose=robot_pose,
-            action_feature=action_feature,
-            reward=reward,
-            delta_coverage=delta_coverage,
-            delta_frontier=delta_frontier,
-        )
+        parameter = next(self.history_encoder.parameters())
+        raw_feature = torch.as_tensor(
+            raw_feature,
+            device=parameter.device,
+            dtype=torch.float32,
+        ).reshape(1, self.history_encoder.raw_feature_dim)
+        token = self.history_encoder(raw_feature)
         return (
-            graph_embedding.detach(),
-            action_feature.detach(),
+            raw_feature.detach(),
             token.detach(),
         )
 
@@ -575,11 +489,6 @@ class QNet(TemporalFusionNetwork):
         mamba_d_conv=4,
         mamba_expand=2,
         fusion_hidden_dim=128,
-        action_embedding_dim=16,
-        history_graph_batch_size=16,
-        skip_padded_history_graphs=False,
-        trim_history_graph_nodes=False,
-        use_history_checkpoint=True,
     ):
         super(QNet, self).__init__()
 
@@ -602,11 +511,6 @@ class QNet(TemporalFusionNetwork):
             mamba_d_conv=mamba_d_conv,
             mamba_expand=mamba_expand,
             fusion_hidden_dim=fusion_hidden_dim,
-            action_embedding_dim=action_embedding_dim,
-            history_graph_batch_size=history_graph_batch_size,
-            skip_padded_history_graphs=skip_padded_history_graphs,
-            trim_history_graph_nodes=trim_history_graph_nodes,
-            use_history_checkpoint=use_history_checkpoint,
         )
 
     def encode_graph(self, node_inputs, node_padding_mask, edge_mask):

@@ -10,6 +10,12 @@ from replay_buffer import (
     build_history_sequence,
     detach_observation,
 )
+from temporal_features import (
+    adaptive_local_completion_reward,
+    build_transition_feature,
+    local_frontier_persistence,
+    local_frontiers,
+)
 
 if not os.path.exists(gifs_path):
     os.makedirs(gifs_path)
@@ -52,6 +58,18 @@ class Worker:
                 "Rollout history cache requires a Mamba policy"
             )
         self.robot_heading = 0.0
+        self.previous_action_angle = None
+        self.temporal_metric_values = {
+            'mean_local_frontier_count': [],
+            'mean_local_frontier_persistence': [],
+            'mean_local_frontier_completion': [],
+            'mean_local_completion_reward': [],
+            'mean_delta_coverage': [],
+            'mean_delta_frontier': [],
+            'mean_step_distance': [],
+            'mean_abs_action_turn_angle': [],
+            'lambda_local_reward': [],
+        }
 
     def run_episode(self):
         if self.rollout_history_cache is not None:
@@ -63,10 +81,10 @@ class Worker:
                 dtype=parameter.dtype,
                 use_mamba=self.use_mamba,
                 sequence_length=self.robot.policy_net.mamba_seq_len,
-                graph_embedding_dim=(
+                raw_feature_dim=(
                     self.robot.policy_net
                     .history_encoder
-                    .graph_embedding_dim
+                    .raw_feature_dim
                 ),
                 token_dim=self.robot.policy_net.mamba_d_model,
             )
@@ -98,23 +116,19 @@ class Worker:
                 self.save_observation(current_observation)
 
             coverage_before = self.env.get_exploration_rate()
-            frontier_before = len(get_frontier_in_map(self.env.belief_info))
-            robot_pose = torch.tensor(
-                [
-                    self.env.robot_location[0],
-                    self.env.robot_location[1],
-                    self.robot_heading,
-                ],
-                dtype=torch.float32,
+            position_before = self.env.robot_location.copy()
+            heading_before = self.robot_heading
+            frontiers_before = get_frontier_in_map(self.env.belief_info)
+            frontier_before = len(frontiers_before)
+            local_frontiers_before = local_frontiers(
+                frontiers_before,
+                position_before,
+                LOCAL_FRONTIER_RADIUS,
             )
+            local_frontier_count = len(local_frontiers_before)
 
-            rollout_context = None
             if self.rollout_history_cache is not None:
-                (
-                    next_location,
-                    action_index,
-                    rollout_context,
-                ) = self.robot.select_next_waypoint_cached(
+                next_location, action_index = self.robot.select_next_waypoint_cached(
                     observation,
                     history_cache=self.rollout_history_cache,
                     episode_id=self.global_step,
@@ -143,9 +157,39 @@ class Worker:
             assert next_location[0] + next_location[1] * 1j in check[:, 0] + check[:, 1] * 1j, print(next_location, self.robot.location, node.data.neighbor_set)
             assert next_location[0] != self.robot.location[0] or next_location[1] != self.robot.location[1]
 
-            movement = next_location - self.env.robot_location
-            next_heading = np.arctan2(movement[1], movement[0])
+            # Execute a_t.  Every result below compares the captured s_t values
+            # above with the updated s_(t+1) map and robot position.
             reward = self.env.step(next_location)
+            delta_coverage = self.env.explored_rate - coverage_before
+            frontiers_after = get_frontier_in_map(self.env.belief_info)
+            frontier_after = len(frontiers_after)
+            delta_frontier = frontier_after - frontier_before
+            local_persistence = local_frontier_persistence(
+                local_frontiers_before,
+                frontiers_after,
+                FRONTIER_MATCH_TOLERANCE,
+            )
+            local_reward = adaptive_local_completion_reward(
+                local_frontier_count=local_frontier_count,
+                persistence=local_persistence,
+                lambda_min=LFC_LAMBDA_MIN,
+                lambda_max=LFC_LAMBDA_MAX,
+                frontier_half_saturation=LFC_FRONTIER_F0,
+            )
+            reward += local_reward.reward
+            transition_feature = build_transition_feature(
+                position_before=position_before,
+                position_after=self.env.robot_location,
+                heading_before=heading_before,
+                previous_action_angle=self.previous_action_angle,
+                delta_coverage=delta_coverage,
+                delta_frontier=delta_frontier,
+                local_frontier_count=local_frontier_count,
+                local_persistence=local_persistence,
+                distance_max=TEMPORAL_DISTANCE_MAX,
+                delta_frontier_scale=DELTA_FRONTIER_SCALE,
+                local_frontier_max=F_LOC_MAX,
+            )
 
             self.robot.update_planning_state(self.env.belief_info, self.env.robot_location)
             if self.robot.utility.sum() == 0:
@@ -157,9 +201,34 @@ class Worker:
             observation = self.robot.get_observation()
             if not self.use_mamba:
                 self.save_next_observations(observation)
-            delta_coverage = self.env.explored_rate - coverage_before
-            frontier_after = len(get_frontier_in_map(self.env.belief_info))
-            delta_frontier = frontier_after - frontier_before
+
+            self.temporal_metric_values['mean_local_frontier_count'].append(
+                local_frontier_count
+            )
+            self.temporal_metric_values[
+                'mean_local_frontier_persistence'
+            ].append(local_persistence)
+            self.temporal_metric_values[
+                'mean_local_frontier_completion'
+            ].append(local_reward.completion)
+            self.temporal_metric_values[
+                'mean_local_completion_reward'
+            ].append(local_reward.reward)
+            self.temporal_metric_values['mean_delta_coverage'].append(
+                delta_coverage
+            )
+            self.temporal_metric_values['mean_delta_frontier'].append(
+                delta_frontier
+            )
+            self.temporal_metric_values['mean_step_distance'].append(
+                transition_feature.step_distance
+            )
+            self.temporal_metric_values[
+                'mean_abs_action_turn_angle'
+            ].append(abs(transition_feature.action_turn_angle))
+            self.temporal_metric_values['lambda_local_reward'].append(
+                local_reward.weight
+            )
 
             if self.trajectory is not None:
                 self.trajectory.append(
@@ -170,35 +239,29 @@ class Worker:
                         action=int(action_index.item()),
                         reward=float(reward),
                         next_observation=detach_observation(observation),
-                        robot_pose=robot_pose,
-                        delta_coverage=float(delta_coverage),
-                        delta_frontier=int(delta_frontier),
+                        temporal_feature=torch.from_numpy(
+                            transition_feature.raw_feature.copy()
+                        ),
                         done=bool(done),
                         step_index=i,
                     )
                 )
             if self.rollout_history_cache is not None:
                 (
-                    graph_embedding,
-                    action_feature,
+                    raw_feature,
                     history_token,
                 ) = self.robot.policy_net.finalize_rollout_history_token(
-                    rollout_context=rollout_context,
-                    action_index=int(action_index.item()),
-                    robot_pose=robot_pose,
-                    reward=reward,
-                    delta_coverage=delta_coverage,
-                    delta_frontier=delta_frontier,
+                    transition_feature.raw_feature,
                 )
                 self.rollout_history_cache.append(
                     episode_id=self.global_step,
                     policy_version=self.policy_version,
                     transition_id=i,
-                    graph_embedding=graph_embedding,
-                    action_feature=action_feature,
+                    raw_feature=raw_feature,
                     token=history_token,
                 )
-            self.robot_heading = float(next_heading)
+            self.previous_action_angle = transition_feature.action_angle
+            self.robot_heading = transition_feature.action_angle
 
             if self.save_image:
                 self.robot.plot_env()
@@ -211,6 +274,8 @@ class Worker:
         self.perf_metrics['travel_dist'] = self.env.travel_dist
         self.perf_metrics['explored_rate'] = self.env.explored_rate
         self.perf_metrics['success_rate'] = done
+        for name, values in self.temporal_metric_values.items():
+            self.perf_metrics[name] = float(np.mean(values)) if values else 0.0
 
         # save gif
         if self.save_image:

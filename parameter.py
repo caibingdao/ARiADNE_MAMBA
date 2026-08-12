@@ -2,7 +2,7 @@
 USE_MAMBA = True
 FOLDER_NAME = 'ariadne1'
 RUN_FOLDER_NAME = (
-    f'{FOLDER_NAME}_mamba_1.1' if USE_MAMBA else FOLDER_NAME
+    f'{FOLDER_NAME}_mamba_v2' if USE_MAMBA else FOLDER_NAME
 )
 model_path = f'model/{RUN_FOLDER_NAME}'
 train_path = f'train/{RUN_FOLDER_NAME}'
@@ -10,7 +10,7 @@ gifs_path = f'gifs/{RUN_FOLDER_NAME}'
 
 # save training data
 SUMMARY_WINDOW = 32  # how many training steps before writing data to tensorboard
-LOAD_MODEL = True  # do you want to load the model trained before
+LOAD_MODEL = False  # untrained branch starts the transition-v2 experiment fresh
 SAVE_IMG_GAP = 100  # how many episodes before saving a gif
 # map and planning resolution
 CELL_SIZE = 0.4  # meter, your map resolution
@@ -45,7 +45,20 @@ RAY_OBJECT_STORE_MEMORY = 3 * 1024 ** 3
 COLLECT_TRAJECTORY = True
 TEMPORAL_SEQUENCE_LENGTH = 16
 TEMPORAL_TOKEN_DIM = 128
-ACTION_EMBEDDING_DIM = 16
+TEMPORAL_RAW_FEATURE_DIM = 9
+TEMPORAL_TOKEN_VERSION = 'transition_v2_9d'
+
+# transition feature normalization (all values are action-before -> action-after)
+TEMPORAL_DISTANCE_MAX = 2 * (2 ** 0.5) * NODE_RESOLUTION
+DELTA_FRONTIER_SCALE = 360.0
+
+# local frontier state and adaptive completion reward
+LOCAL_FRONTIER_RADIUS = UTILITY_RANGE
+F_LOC_MAX = SENSOR_RANGE * 3.14 // FRONTIER_CELL_SIZE
+FRONTIER_MATCH_TOLERANCE = FRONTIER_CELL_SIZE
+LFC_LAMBDA_MIN = 0.0
+LFC_LAMBDA_MAX = 1.0
+LFC_FRONTIER_F0 = F_LOC_MAX / 2
 
 # reversible phase-two history optimizations
 USE_ROLLOUT_HISTORY_CACHE = True
@@ -80,10 +93,6 @@ PROFILE_LOG_INTERVAL = 10
 
 USE_BF16 = True
 CHECK_TRAIN_FINITE = False
-USE_HISTORY_CHECKPOINT = False
-HISTORY_GRAPH_BATCH_SIZE = 32
-SKIP_PADDED_HISTORY_GRAPHS = True
-TRIM_HISTORY_GRAPH_NODES = True
 REUSE_CURRENT_Q_FORWARD = False
 USE_NON_BLOCKING_TRANSFER = False
 USE_UNION_HISTORY_COLLATE = True

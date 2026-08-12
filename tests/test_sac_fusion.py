@@ -13,7 +13,6 @@ import worker as worker_module
 from model import PolicyNet, QNet
 from models.mamba_encoder import OfficialMamba
 from parameter import (
-    ACTION_EMBEDDING_DIM,
     EMBEDDING_DIM as PROJECT_EMBEDDING_DIM,
     FUSION_HIDDEN_DIM,
     MAMBA_D_CONV,
@@ -76,12 +75,20 @@ def make_episode(episode_id, offset, legal_candidates):
                     value + 0.05,
                     legal_candidates,
                 ),
-                robot_pose=torch.tensor(
-                    [value, -value, step_index / 10],
+                temporal_feature=torch.tensor(
+                    [
+                        value,
+                        0.0,
+                        1.0,
+                        0.0,
+                        1.0,
+                        0.01 * step_index,
+                        step_index - 2,
+                        0.0,
+                        0.0,
+                    ],
                     dtype=torch.float32,
                 ),
-                delta_coverage=0.01 * step_index,
-                delta_frontier=step_index - 2,
                 done=step_index == 5,
                 step_index=step_index,
             )
@@ -107,7 +114,6 @@ def network_options(use_mamba):
         "mamba_d_conv": 4,
         "mamba_expand": 2,
         "fusion_hidden_dim": EMBEDDING_DIM,
-        "action_embedding_dim": 16,
     }
 
 
@@ -267,6 +273,28 @@ class BaselineRegressionTest(unittest.TestCase):
                 "Checkpoint/model mode mismatch",
             ):
                 driver.validate_checkpoint_mode({})
+
+    def test_old_history_token_checkpoint_is_rejected_explicitly(self):
+        old_checkpoint = {
+            "use_mamba": True,
+            "target_q_net1_model": {},
+            "target_q_net2_model": {},
+            "mamba_config": {
+                "sequence_length": driver.MAMBA_SEQ_LEN,
+                "d_model": driver.MAMBA_D_MODEL,
+                "d_state": driver.MAMBA_D_STATE,
+                "d_conv": driver.MAMBA_D_CONV,
+                "expand": driver.MAMBA_EXPAND,
+                "fusion_hidden_dim": driver.FUSION_HIDDEN_DIM,
+                "action_embedding_dim": 16,
+            },
+        }
+        with mock.patch.object(driver, "USE_MAMBA", True):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "Mamba checkpoint configuration mismatch",
+            ):
+                driver.validate_checkpoint_mode(old_checkpoint)
 
 
 @unittest.skipUnless(
@@ -527,7 +555,6 @@ finally:
             mamba_d_conv=MAMBA_D_CONV,
             mamba_expand=MAMBA_EXPAND,
             fusion_hidden_dim=FUSION_HIDDEN_DIM,
-            action_embedding_dim=ACTION_EMBEDDING_DIM,
         ).to(self.device)
         rollout_worker = Worker(
             meta_agent_id=0,

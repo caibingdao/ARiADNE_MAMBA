@@ -6,46 +6,11 @@ import torch
 
 
 @dataclass(frozen=True)
-class RolloutGraphContext:
-    """Graph features computed for the current rollout decision state."""
-
-    graph_embedding: torch.Tensor
-    candidate_features: torch.Tensor
-
-    def __post_init__(self):
-        if self.graph_embedding.dim() != 2:
-            raise ValueError(
-                "graph_embedding must have shape [batch, embedding]"
-            )
-        if self.candidate_features.dim() != 3:
-            raise ValueError(
-                "candidate_features must have shape "
-                "[batch, candidates, embedding]"
-            )
-        if self.graph_embedding.size(0) != self.candidate_features.size(0):
-            raise ValueError("Rollout graph context batch sizes must match")
-        if self.graph_embedding.size(-1) != self.candidate_features.size(-1):
-            raise ValueError("Rollout graph context embedding sizes must match")
-
-    def selected_action_feature(self, action_index: int) -> torch.Tensor:
-        if self.graph_embedding.size(0) != 1:
-            raise ValueError("Rollout cache only supports one actor observation")
-        if not isinstance(action_index, int) or isinstance(action_index, bool):
-            raise ValueError("action_index must be an integer")
-        if not 0 <= action_index < self.candidate_features.size(1):
-            raise ValueError(
-                f"action_index {action_index} is outside the candidate list"
-            )
-        return self.candidate_features[:, action_index, :]
-
-
-@dataclass(frozen=True)
 class RolloutHistoryEntry:
     episode_id: int
     policy_version: int
     transition_id: int
-    graph_embedding: torch.Tensor
-    action_feature: torch.Tensor
+    raw_feature: torch.Tensor
     token: torch.Tensor
 
 
@@ -74,16 +39,16 @@ class RolloutHistoryCache:
     def __init__(
         self,
         sequence_length: int,
-        graph_embedding_dim: int,
+        raw_feature_dim: int,
         token_dim: int,
     ):
         if sequence_length <= 0:
             raise ValueError("sequence_length must be positive")
-        if graph_embedding_dim <= 0 or token_dim <= 0:
-            raise ValueError("cache embedding dimensions must be positive")
+        if raw_feature_dim <= 0 or token_dim <= 0:
+            raise ValueError("cache feature dimensions must be positive")
 
         self.sequence_length = sequence_length
-        self.graph_embedding_dim = graph_embedding_dim
+        self.raw_feature_dim = raw_feature_dim
         self.token_dim = token_dim
         self._entries: Deque[RolloutHistoryEntry] = deque(
             maxlen=sequence_length
@@ -131,7 +96,7 @@ class RolloutHistoryCache:
         dtype: torch.dtype,
         use_mamba: bool,
         sequence_length: Optional[int] = None,
-        graph_embedding_dim: Optional[int] = None,
+        raw_feature_dim: Optional[int] = None,
         token_dim: Optional[int] = None,
     ):
         self._validate_non_negative_int(episode_id, "episode_id")
@@ -140,14 +105,14 @@ class RolloutHistoryCache:
             self.sequence_length
             if sequence_length is None
             else sequence_length,
-            self.graph_embedding_dim
-            if graph_embedding_dim is None
-            else graph_embedding_dim,
+            self.raw_feature_dim
+            if raw_feature_dim is None
+            else raw_feature_dim,
             self.token_dim if token_dim is None else token_dim,
         )
         expected_configuration = (
             self.sequence_length,
-            self.graph_embedding_dim,
+            self.raw_feature_dim,
             self.token_dim,
         )
         if requested_configuration != expected_configuration:
@@ -212,8 +177,7 @@ class RolloutHistoryCache:
         episode_id: int,
         policy_version: int,
         transition_id: int,
-        graph_embedding: torch.Tensor,
-        action_feature: torch.Tensor,
+        raw_feature: torch.Tensor,
         token: torch.Tensor,
     ):
         self._ensure_active()
@@ -242,15 +206,10 @@ class RolloutHistoryCache:
                 f"received={transition_id}"
             )
 
-        graph_embedding = self._validate_feature(
-            graph_embedding,
-            self.graph_embedding_dim,
-            "graph_embedding",
-        )
-        action_feature = self._validate_feature(
-            action_feature,
-            self.graph_embedding_dim,
-            "action_feature",
+        raw_feature = self._validate_feature(
+            raw_feature,
+            self.raw_feature_dim,
+            "raw_feature",
         )
         token = self._validate_feature(
             token,
@@ -263,9 +222,8 @@ class RolloutHistoryCache:
                 episode_id=episode_id,
                 policy_version=policy_version,
                 transition_id=transition_id,
-                graph_embedding=graph_embedding.detach(),
-                action_feature=action_feature.detach(),
-                token=token.detach(),
+                raw_feature=raw_feature.detach().clone(),
+                token=token.detach().clone(),
             )
         )
 

@@ -87,11 +87,6 @@ class Runner(object):
             mamba_d_conv=MAMBA_D_CONV,
             mamba_expand=MAMBA_EXPAND,
             fusion_hidden_dim=FUSION_HIDDEN_DIM,
-            action_embedding_dim=ACTION_EMBEDDING_DIM,
-            history_graph_batch_size=HISTORY_GRAPH_BATCH_SIZE,
-            skip_padded_history_graphs=SKIP_PADDED_HISTORY_GRAPHS,
-            trim_history_graph_nodes=TRIM_HISTORY_GRAPH_NODES,
-            use_history_checkpoint=USE_HISTORY_CHECKPOINT,
         )
         self.local_network.to(self.device)
         self.policy_version = 0
@@ -99,10 +94,10 @@ class Runner(object):
         if self.use_rollout_history_cache:
             self.rollout_history_cache = RolloutHistoryCache(
                 sequence_length=self.local_network.mamba_seq_len,
-                graph_embedding_dim=(
+                raw_feature_dim=(
                     self.local_network
                     .history_encoder
-                    .graph_embedding_dim
+                    .raw_feature_dim
                 ),
                 token_dim=self.local_network.mamba_d_model,
             )

@@ -7,17 +7,8 @@ from tests.test_temporal_pipeline import make_episode
 
 
 def assert_history_equal(test_case, baseline, union):
-    for baseline_tensor, union_tensor in zip(
-        baseline.observations,
-        union.observations,
-    ):
-        torch.testing.assert_close(baseline_tensor, union_tensor)
+    torch.testing.assert_close(baseline.raw_features, union.raw_features)
     for field in (
-        "actions",
-        "rewards",
-        "robot_pose",
-        "delta_coverage",
-        "delta_frontier",
         "padding_mask",
         "episode_ids",
         "decision_steps",
@@ -93,21 +84,13 @@ class AlignedUnionHistoryTest(unittest.TestCase):
         )
         self.assertIsNotNone(moved.union_history)
         self.assertEqual(
-            moved.current_history.actions.untyped_storage().data_ptr(),
-            moved.next_history.actions.untyped_storage().data_ptr(),
+            moved.current_history.raw_features.untyped_storage().data_ptr(),
+            moved.next_history.raw_features.untyped_storage().data_ptr(),
         )
         self.assertEqual(
             moved.current_history.padding_mask.untyped_storage().data_ptr(),
             moved.next_history.padding_mask.untyped_storage().data_ptr(),
         )
-        for current, next_value in zip(
-            moved.current_history.observations,
-            moved.next_history.observations,
-        ):
-            self.assertEqual(
-                current.untyped_storage().data_ptr(),
-                next_value.untyped_storage().data_ptr(),
-            )
 
 
 if __name__ == "__main__":

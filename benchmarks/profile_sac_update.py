@@ -41,11 +41,7 @@ CSV_FIELDS = [
     "timestamp",
     "batch_size",
     "sequence_length",
-    "checkpoint",
     "bf16",
-    "graph_batch_size",
-    "skip_padding",
-    "trim_nodes",
     "reuse_q_forward",
     "union_history",
     "non_blocking",
@@ -55,7 +51,7 @@ CSV_FIELDS = [
     "mean_update_ms",
     "p50_update_ms",
     "p95_update_ms",
-    "history_graph_encode_ms",
+    "history_token_projection_ms",
     "mamba_ms",
     "h2d_ms",
     "policy_ms",
@@ -87,11 +83,7 @@ def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--batch-size", type=int, required=True)
     parser.add_argument("--sequence-length", type=int, required=True)
-    parser.add_argument("--checkpoint", type=parse_bool, default=True)
     parser.add_argument("--bf16", type=parse_bool, default=False)
-    parser.add_argument("--graph-batch-size", type=int, default=16)
-    parser.add_argument("--skip-padding", type=parse_bool, default=False)
-    parser.add_argument("--trim-nodes", type=parse_bool, default=False)
     parser.add_argument("--reuse-q-forward", type=parse_bool, default=False)
     parser.add_argument("--union-history", type=parse_bool, default=False)
     parser.add_argument("--non-blocking", type=parse_bool, default=False)
@@ -153,11 +145,20 @@ def make_replay(
                 action=step % K_SIZE,
                 reward=float(step % 7) / 10.0,
                 next_observation=observations[step + 1],
-                robot_pose=torch.tensor(
-                    [float(step), float(-step), step / 20.0]
+                temporal_feature=torch.tensor(
+                    [
+                        step / max(episode_length, 1),
+                        0.0,
+                        1.0,
+                        0.0,
+                        1.0,
+                        0.001 * step,
+                        (step % 5) - 2,
+                        0.0,
+                        0.0,
+                    ],
+                    dtype=torch.float32,
                 ),
-                delta_coverage=0.001 * step,
-                delta_frontier=(step % 5) - 2,
                 done=step == episode_length - 1,
                 step_index=step,
             )
@@ -299,10 +300,6 @@ class WorkerCompetition:
 def build_training_state(device, sequence_length, args):
     kwargs = network_kwargs()
     kwargs["mamba_seq_len"] = sequence_length
-    kwargs["history_graph_batch_size"] = args.graph_batch_size
-    kwargs["skip_padded_history_graphs"] = args.skip_padding
-    kwargs["trim_history_graph_nodes"] = args.trim_nodes
-    kwargs["use_history_checkpoint"] = args.checkpoint
     policy = PolicyNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)
     q1 = QNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)
     q2 = QNet(NODE_INPUT_DIM, EMBEDDING_DIM, **kwargs).to(device)
@@ -437,11 +434,7 @@ def main():
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "batch_size": args.batch_size,
         "sequence_length": args.sequence_length,
-        "checkpoint": args.checkpoint,
         "bf16": args.bf16,
-        "graph_batch_size": args.graph_batch_size,
-        "skip_padding": args.skip_padding,
-        "trim_nodes": args.trim_nodes,
         "reuse_q_forward": args.reuse_q_forward,
         "union_history": args.union_history,
         "non_blocking": args.non_blocking,
@@ -451,8 +444,8 @@ def main():
         "mean_update_ms": update_mean,
         "p50_update_ms": metric(summary, "total_sac_update_ms", "p50"),
         "p95_update_ms": metric(summary, "total_sac_update_ms", "p95"),
-        "history_graph_encode_ms": metric(
-            summary, "history_graph_encode_ms"
+        "history_token_projection_ms": metric(
+            summary, "history_token_projection_ms"
         ),
         "mamba_ms": metric(summary, "mamba_forward_ms"),
         "h2d_ms": metric(summary, "batch_to_device_ms"),
