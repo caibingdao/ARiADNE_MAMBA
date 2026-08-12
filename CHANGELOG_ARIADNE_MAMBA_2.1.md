@@ -324,3 +324,12 @@ git diff --check: passed
 - 额外包含经过严格加载和有限值检查的 v2 checkpoint；
 - `LOAD_MODEL=True`，默认从 checkpoint 续训；
 - 不提交 GIF、临时 PNG、Ray 日志或 TensorBoard event 文件。
+
+本次 trained 快照信息：
+
+- checkpoint episode：`17632`；
+- checkpoint schema：`transition_v2_9d`；
+- checkpoint 大小：`71401229` bytes；
+- SHA-256：`88a175b1710da6bf1defeba6f0e2a4deaa261c049a35c3cecf6f3218109caba7`；
+- policy、双 Q 网络和双 target Q 网络均通过严格 state-dict 加载；
+- checkpoint 内 `17723429` 个张量元素检查无 NaN/Inf。

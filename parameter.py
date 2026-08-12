@@ -10,7 +10,7 @@ gifs_path = f'gifs/{RUN_FOLDER_NAME}'
 
 # save training data
 SUMMARY_WINDOW = 32  # how many training steps before writing data to tensorboard
-LOAD_MODEL = False  # untrained branch starts the transition-v2 experiment fresh
+LOAD_MODEL = True  # trained branch resumes from its validated v2 checkpoint
 SAVE_IMG_GAP = 100  # how many episodes before saving a gif
 # map and planning resolution
 CELL_SIZE = 0.4  # meter, your map resolution
