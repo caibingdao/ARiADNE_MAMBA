@@ -2,7 +2,7 @@
 USE_MAMBA = True
 FOLDER_NAME = 'ariadne1'
 RUN_FOLDER_NAME = (
-    f'{FOLDER_NAME}_mamba_1.1' if USE_MAMBA else FOLDER_NAME
+    f'{FOLDER_NAME}_mamba_3.1' if USE_MAMBA else FOLDER_NAME
 )
 model_path = f'model/{RUN_FOLDER_NAME}'
 train_path = f'train/{RUN_FOLDER_NAME}'
@@ -10,7 +10,7 @@ gifs_path = f'gifs/{RUN_FOLDER_NAME}'
 
 # save training data
 SUMMARY_WINDOW = 32  # how many training steps before writing data to tensorboard
-LOAD_MODEL = True  # do you want to load the model trained before
+LOAD_MODEL = False  # do you want to load the model trained before
 SAVE_IMG_GAP = 100  # how many episodes before saving a gif
 # map and planning resolution
 CELL_SIZE = 0.4  # meter, your map resolution
@@ -90,7 +90,7 @@ USE_UNION_HISTORY_COLLATE = True
 
 # Local revisit detection and heuristic recovery (experimental)
 # Keep disabled to preserve the original policy behavior exactly.
-USE_LOCAL_REVISIT_RECOVERY = False
+USE_LOCAL_REVISIT_RECOVERY = True
 LOCAL_REVISIT_HISTORY_LENGTH = 16
 LOCAL_REVISIT_GRAPH_RADIUS = 2 * NODE_RESOLUTION  # weighted graph meters
 LOCAL_REVISIT_SCORE_THRESHOLD = 0.75
