@@ -103,7 +103,104 @@ class Env:
 
         return reward
 
-    def plot_env(self, step):
+    def _plot_recovery_diagnostics(
+        self,
+        recovery_events,
+        recovery_action_flags,
+    ):
+        if recovery_action_flags:
+            for index, is_recovery_action in enumerate(
+                recovery_action_flags
+            ):
+                if not is_recovery_action:
+                    continue
+                segment_x = (
+                    np.asarray(self.trajectory_x[index:index + 2])
+                    - self.belief_origin_x
+                ) / self.cell_size
+                segment_y = (
+                    np.asarray(self.trajectory_y[index:index + 2])
+                    - self.belief_origin_y
+                ) / self.cell_size
+                plt.plot(
+                    segment_x,
+                    segment_y,
+                    color=RECOVERY_PATH_COLOR,
+                    linewidth=RECOVERY_PATH_LINE_WIDTH,
+                    zorder=3,
+                )
+
+        if not recovery_events:
+            return
+        trigger_cells = np.asarray(
+            [
+                [
+                    (
+                        event['robot_x'] - self.belief_origin_x
+                    ) / self.cell_size,
+                    (
+                        event['robot_y'] - self.belief_origin_y
+                    ) / self.cell_size,
+                ]
+                for event in recovery_events
+            ],
+            dtype=float,
+        )
+        plt.scatter(
+            trigger_cells[:, 0],
+            trigger_cells[:, 1],
+            c=RECOVERY_TRIGGER_COLOR,
+            marker=RECOVERY_TRIGGER_MARKER,
+            s=RECOVERY_TRIGGER_MARKER_SIZE,
+            linewidths=RECOVERY_TRIGGER_LINE_WIDTH,
+            zorder=6,
+        )
+        label_offset_x, label_offset_y = (
+            RECOVERY_TRIGGER_LABEL_OFFSET_CELLS
+        )
+        for event, cell in zip(recovery_events, trigger_cells):
+            plt.text(
+                cell[0] + label_offset_x,
+                cell[1] + label_offset_y,
+                f"R{event['trigger_index']}",
+                color=RECOVERY_TRIGGER_COLOR,
+                fontsize=RECOVERY_TRIGGER_LABEL_FONT_SIZE,
+                fontweight='bold',
+                zorder=7,
+            )
+            escape_target = event.get('escape_target')
+            if escape_target is None:
+                continue
+            target_cell = (
+                np.asarray(escape_target, dtype=float)
+                - np.asarray(
+                    [self.belief_origin_x, self.belief_origin_y]
+                )
+            ) / self.cell_size
+            plt.scatter(
+                target_cell[0],
+                target_cell[1],
+                c=RECOVERY_TARGET_COLOR,
+                marker=RECOVERY_TARGET_MARKER,
+                s=RECOVERY_TARGET_MARKER_SIZE,
+                zorder=6,
+            )
+            plt.text(
+                target_cell[0] + label_offset_x,
+                target_cell[1] + label_offset_y,
+                f"T{event['trigger_index']}",
+                color=RECOVERY_TARGET_COLOR,
+                fontsize=RECOVERY_TRIGGER_LABEL_FONT_SIZE,
+                fontweight='bold',
+                zorder=7,
+            )
+
+    def plot_env(
+        self,
+        step,
+        recovery_events=None,
+        recovery_action_flags=None,
+    ):
 
         plt.subplot(1, 3, 1)
         plt.imshow(self.robot_belief, cmap='gray')
@@ -112,6 +209,10 @@ class Env:
                  (self.robot_location[1] - self.belief_origin_y) / self.cell_size, 'mo', markersize=4, zorder=5)
         plt.plot((np.array(self.trajectory_x) - self.belief_origin_x) / self.cell_size,
                  (np.array(self.trajectory_y) - self.belief_origin_y) / self.cell_size, 'b', linewidth=2, zorder=1)
+        self._plot_recovery_diagnostics(
+            recovery_events,
+            recovery_action_flags,
+        )
         plt.suptitle('Explored ratio: {:.4g}  Travel distance: {:.4g}'.format(self.explored_rate, self.travel_dist))
         plt.tight_layout()
         # plt.show()
@@ -119,4 +220,3 @@ class Env:
         frame = '{}/{}_{}_samples.png'.format(gifs_path, self.episode_index, step)
         plt.close()
         self.frame_files.append(frame)
-

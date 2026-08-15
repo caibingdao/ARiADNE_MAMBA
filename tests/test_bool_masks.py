@@ -4,10 +4,32 @@ import numpy as np
 import torch
 
 from agent import Agent
-from model import MultiHeadAttention
+from model import MultiHeadAttention, SingleHeadAttention
 
 
 class BooleanMaskTest(unittest.TestCase):
+    def test_attention_masks_support_float16(self):
+        torch.manual_seed(20260813)
+        query = torch.randn(2, 3, 16, dtype=torch.float16)
+        mask = torch.tensor(
+            [
+                [[False, False, True]],
+                [[False, True, False]],
+            ],
+        )
+
+        single_head = SingleHeadAttention(16).half()
+        log_probabilities = single_head(query[:, :1], query, mask)
+        self.assertTrue(torch.isfinite(log_probabilities).all())
+
+        multi_head = MultiHeadAttention(16, n_heads=4).half()
+        output, probabilities = multi_head(
+            query,
+            key_padding_mask=mask,
+        )
+        self.assertTrue(torch.isfinite(output).all())
+        self.assertTrue(torch.isfinite(probabilities).all())
+
     def test_attention_integer_and_boolean_masks_are_equivalent(self):
         torch.manual_seed(20260725)
         attention = MultiHeadAttention(embedding_dim=16, n_heads=4)

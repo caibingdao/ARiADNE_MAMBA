@@ -1,6 +1,8 @@
 import torch
 import torch.optim as optim
 import torch.nn as nn
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
 import ray
 import os
 import numpy as np
@@ -108,7 +110,59 @@ def validate_checkpoint_mode(checkpoint):
 
 
 def unwrap_model(model):
-    return model.module if isinstance(model, nn.DataParallel) else model
+    if isinstance(model, (nn.DataParallel, DistributedDataParallel)):
+        return model.module
+    return model
+
+
+def initialize_distributed_learner():
+    if not ENABLE_DISTRIBUTED_LEARNER:
+        return 0, 1, None
+    required = ("RANK", "LOCAL_RANK", "WORLD_SIZE")
+    missing = [name for name in required if name not in os.environ]
+    if missing:
+        raise RuntimeError(
+            "Distributed learner must be launched with torchrun; missing "
+            f"environment variables: {missing}"
+        )
+    rank = int(os.environ["RANK"])
+    local_rank = int(os.environ["LOCAL_RANK"])
+    world_size = int(os.environ["WORLD_SIZE"])
+    if world_size != RAY_ROLLOUT_GPUS:
+        raise RuntimeError(
+            f"WORLD_SIZE={world_size} must equal "
+            f"RAY_ROLLOUT_GPUS={RAY_ROLLOUT_GPUS}"
+        )
+    torch.cuda.set_device(local_rank)
+    dist.init_process_group(
+        backend=DISTRIBUTED_BACKEND,
+        init_method="env://",
+    )
+    control_group = dist.new_group(backend="gloo")
+    return rank, world_size, control_group
+
+
+def broadcast_control(payload, rank, control_group):
+    objects = [payload if rank == 0 else None]
+    dist.broadcast_object_list(objects, src=0, group=control_group)
+    return objects[0]
+
+
+def wrap_distributed_training_networks(networks, local_rank):
+    return tuple(
+        DistributedDataParallel(
+            network,
+            device_ids=[local_rank],
+            output_device=local_rank,
+            broadcast_buffers=False,
+        )
+        for network in networks
+    )
+
+
+def broadcast_model_state(model):
+    for tensor in model.state_dict().values():
+        dist.broadcast(tensor, src=0)
 
 
 def standard_model_state_dict(model):
@@ -448,6 +502,9 @@ def sac_update(
     with profile_section("alpha_backward_ms"):
         log_alpha_optimizer.zero_grad(set_to_none=True)
         alpha_loss.backward()
+        if dist.is_available() and dist.is_initialized():
+            dist.all_reduce(log_alpha.grad, op=dist.ReduceOp.SUM)
+            log_alpha.grad.div_(dist.get_world_size())
         log_alpha_optimizer.step()
 
     return {
@@ -466,10 +523,14 @@ def sac_update(
 def main():
     from torch.utils.tensorboard import SummaryWriter
 
+    rank, world_size, control_group = initialize_distributed_learner()
+    is_primary = rank == 0
+    local_rank = int(os.environ.get("LOCAL_RANK", LEARNER_GPU_INDEX))
     validate_history_optimization_config()
     validate_runner_resource_config(
         NUM_META_AGENT,
         RUNNER_GPU_FRACTION,
+        RAY_ROLLOUT_GPUS,
     )
     if USE_MAMBA and not torch.cuda.is_available():
         raise RuntimeError(
@@ -481,26 +542,56 @@ def main():
         )
     if USE_BF16 and not torch.cuda.is_bf16_supported():
         raise RuntimeError("BF16 is not supported on this GPU")
+    required_gpu_count = max(RAY_ROLLOUT_GPUS, LEARNER_GPU_INDEX + 1)
+    available_gpu_count = torch.cuda.device_count()
+    if available_gpu_count < required_gpu_count:
+        raise RuntimeError(
+            "Configured multi-GPU layout requires at least "
+            f"{required_gpu_count} CUDA GPUs, but found "
+            f"{available_gpu_count}"
+        )
 
-    ray.init(
-        num_cpus=NUM_META_AGENT,
-        object_store_memory=RAY_OBJECT_STORE_MEMORY,
-    )
-    print("Welcome to RL autonomous exploration!")
-    print(
-        "History optimizations: "
-        f"rollout_cache={USE_ROLLOUT_HISTORY_CACHE}, "
-        f"learner_dedup={USE_LEARNER_HISTORY_DEDUP}"
-    )
-
-    writer = SummaryWriter(train_path)
-    if not os.path.exists(model_path):
-        os.makedirs(model_path)
-    if not os.path.exists(gifs_path):
-        os.makedirs(gifs_path)
+    if is_primary:
+        ray.init(
+            num_cpus=NUM_META_AGENT,
+            num_gpus=RAY_ROLLOUT_GPUS,
+            object_store_memory=RAY_OBJECT_STORE_MEMORY,
+        )
+        print("Welcome to RL autonomous exploration!")
+        print(
+            "History optimizations: "
+            f"rollout_cache={USE_ROLLOUT_HISTORY_CACHE}, "
+            f"learner_dedup={USE_LEARNER_HISTORY_DEDUP}"
+        )
+        writer = SummaryWriter(train_path)
+        if not os.path.exists(model_path):
+            os.makedirs(model_path)
+        if not os.path.exists(gifs_path):
+            os.makedirs(gifs_path)
+    else:
+        writer = None
 
     # use GPU/CPU for driver/worker
-    device = torch.device('cuda') if USE_GPU_GLOBAL else torch.device('cpu')
+    device = (
+        torch.device(f'cuda:{local_rank}')
+        if USE_GPU_GLOBAL
+        else torch.device('cpu')
+    )
+    if device.type == "cuda":
+        torch.cuda.set_device(device)
+        if is_primary and ENABLE_DISTRIBUTED_LEARNER:
+            print(
+                "GPU layout: learner=DDP/NCCL on "
+                f"{world_size} GPUs, rollout_gpus="
+                f"0-{RAY_ROLLOUT_GPUS - 1}, "
+                f"rollout_workers={NUM_META_AGENT}"
+            )
+        elif is_primary:
+            print(
+                f"GPU layout: learner={device} exclusive, "
+                f"rollout_gpus=0-{RAY_ROLLOUT_GPUS - 1}, "
+                f"rollout_workers={NUM_META_AGENT}"
+            )
     # initialize neural networks
     global_policy_net = build_policy_network(device)
     global_q_net1 = build_q_network(device)
@@ -577,9 +668,10 @@ def main():
             1,
         )
 
-        print("curr_episode set to ", curr_episode)
-        print(log_alpha, log_alpha.requires_grad)
-        print(global_policy_optimizer.state_dict()['param_groups'][0]['lr'])
+        if is_primary:
+            print("curr_episode set to ", curr_episode)
+            print(log_alpha, log_alpha.requires_grad)
+            print(global_policy_optimizer.state_dict()['param_groups'][0]['lr'])
 
     if not target_networks_loaded:
         global_target_q_net1.load_state_dict(global_q_net1.state_dict())
@@ -587,41 +679,56 @@ def main():
     global_target_q_net1.eval()
     global_target_q_net2.eval()
 
-    # launch meta agents
-    meta_agents = create_meta_agents(
-        num_meta_agents=NUM_META_AGENT,
-        use_mamba=USE_MAMBA,
-        use_rollout_history_cache=USE_ROLLOUT_HISTORY_CACHE,
-    )
-
-    # get global networks weights
-    weights_set = []
-    policy_weights = policy_weights_for_workers(global_policy_net)
-    weights_set.append(policy_weights)
-
-    # DataParallel is opt-in and only useful when multiple GPUs are present.
-    (
-        dp_policy,
-        dp_q_net1,
-        dp_q_net2,
-        dp_target_q_net1,
-        dp_target_q_net2,
-    ) = prepare_training_networks(
+    if ENABLE_DISTRIBUTED_LEARNER:
+        dp_policy, dp_q_net1, dp_q_net2 = (
+            wrap_distributed_training_networks(
+                (global_policy_net, global_q_net1, global_q_net2),
+                local_rank,
+            )
+        )
+        dp_target_q_net1 = global_target_q_net1
+        dp_target_q_net2 = global_target_q_net2
+        broadcast_model_state(global_target_q_net1)
+        broadcast_model_state(global_target_q_net2)
+        global_target_q_net1.eval()
+        global_target_q_net2.eval()
+    else:
         (
-            global_policy_net,
-            global_q_net1,
-            global_q_net2,
-            global_target_q_net1,
-            global_target_q_net2,
-        ),
-        device=device,
-    )
+            dp_policy,
+            dp_q_net1,
+            dp_q_net2,
+            dp_target_q_net1,
+            dp_target_q_net2,
+        ) = prepare_training_networks(
+            (
+                global_policy_net,
+                global_q_net1,
+                global_q_net2,
+                global_target_q_net1,
+                global_target_q_net2,
+            ),
+            device=device,
+        )
+
+    if is_primary:
+        meta_agents = create_meta_agents(
+            num_meta_agents=NUM_META_AGENT,
+            use_mamba=USE_MAMBA,
+            use_rollout_history_cache=USE_ROLLOUT_HISTORY_CACHE,
+        )
+        weights_set = [policy_weights_for_workers(global_policy_net)]
+    else:
+        meta_agents = []
+        weights_set = None
 
     # launch the first job on each runner
     job_list = []
-    for i, meta_agent in enumerate(meta_agents):
-        curr_episode += 1
-        job_list.append(meta_agent.job.remote(weights_set, curr_episode))
+    if is_primary:
+        for i, meta_agent in enumerate(meta_agents):
+            curr_episode += 1
+            job_list.append(
+                meta_agent.job.remote(weights_set, curr_episode)
+            )
 
     # initialize metric collector
     metric_name = [
@@ -631,6 +738,23 @@ def main():
         'total_recovery_triggers',
         'total_recovery_steps',
         'recovery_step_ratio',
+        'recovery_target_reached',
+        'recovery_target_reach_rate',
+        'recovery_mean_steps_per_trigger',
+        'recovery_retrigger_count',
+        'recovery_frontier_target_count',
+        'recovery_filter_fallback_count',
+        'recovery_graph_fallback_count',
+        'recovery_nearest_node_count',
+        'recovery_regional_trigger_count',
+        'recovery_point_repeat_trigger_count',
+        'recovery_combined_trigger_count',
+        'recovery_retrigger_within_20_count',
+        'recovery_retrigger_within_30_count',
+        'recovery_mean_candidate_num',
+        'recovery_mean_frontier_count',
+        'recovery_mean_navigation_distance',
+        'recovery_mean_loop_distance',
     ]
     training_data = []
     perf_metrics = {}
@@ -645,6 +769,17 @@ def main():
         REPLAY_SIZE,
         use_union_history_collate=USE_UNION_HISTORY_COLLATE,
     )
+    if ENABLE_DISTRIBUTED_LEARNER:
+        if not USE_MAMBA:
+            raise RuntimeError(
+                "Distributed learner currently requires USE_MAMBA=True"
+            )
+        if BATCH_SIZE % world_size != 0:
+            raise RuntimeError(
+                f"BATCH_SIZE={BATCH_SIZE} must be divisible by "
+                f"WORLD_SIZE={world_size}"
+            )
+    local_batch_size = BATCH_SIZE // world_size
     train_profiler = TrainingProfiler(
         enabled=ENABLE_TRAIN_PROFILING,
         warmup_updates=PROFILE_WARMUP_UPDATES,
@@ -656,24 +791,56 @@ def main():
     # collect data from worker and do training
     try:
         while True:
-            # wait for any job to be completed
-            done_id, job_list = ray.wait(job_list)
-            # get the results
-            done_jobs = ray.get(done_id)
+            if is_primary:
+                done_id, job_list = ray.wait(job_list)
+                done_jobs = ray.get(done_id)
+                new_trajectories = []
+                for job in done_jobs:
+                    job_results, metrics, trajectory, info = job
+                    for i in range(len(experience_buffer)):
+                        experience_buffer[i] += job_results[i]
+                    if trajectory is not None:
+                        trajectory_replay_buffer.add_episode(trajectory)
+                        new_trajectories.append(trajectory)
+                    for n in metric_name:
+                        perf_metrics[n].append(metrics[n])
 
-            # save experience and metric
-            for job in done_jobs:
-                job_results, metrics, trajectory, info = job
-                for i in range(len(experience_buffer)):
-                    experience_buffer[i] += job_results[i]
-                if trajectory is not None:
-                    trajectory_replay_buffer.add_episode(trajectory)
-                for n in metric_name:
-                    perf_metrics[n].append(metrics[n])
+                curr_episode += 1
+                job_list.append(
+                    meta_agents[info['id']].job.remote(
+                        weights_set,
+                        curr_episode,
+                    )
+                )
+                replay_steps = (
+                    trajectory_replay_buffer.available_transitions
+                )
+                should_train = replay_steps >= MINIMUM_BUFFER_SIZE
+                control = {
+                    "stop": False,
+                    "trajectories": new_trajectories,
+                    "curr_episode": curr_episode,
+                    "should_train": should_train,
+                    "update_seeds": [
+                        random.randrange(2 ** 63)
+                        for _ in range(LEARNER_UPDATES_PER_TRAIN)
+                    ] if should_train else [],
+                }
+            else:
+                control = None
 
-            # launch new task
-            curr_episode += 1
-            job_list.append(meta_agents[info['id']].job.remote(weights_set, curr_episode))
+            if ENABLE_DISTRIBUTED_LEARNER:
+                control = broadcast_control(
+                    control,
+                    rank,
+                    control_group,
+                )
+                if control["stop"]:
+                    break
+                curr_episode = control["curr_episode"]
+                if not is_primary:
+                    for trajectory in control["trajectories"]:
+                        trajectory_replay_buffer.add_episode(trajectory)
 
             # start training
             replay_steps = (
@@ -681,8 +848,9 @@ def main():
                 if USE_MAMBA
                 else len(experience_buffer[0])
             )
-            if curr_episode % 1 == 0 and replay_steps >= MINIMUM_BUFFER_SIZE:
-                print("training")
+            if control["should_train"]:
+                if is_primary:
+                    print("training")
 
                 # keep the replay buffer size
                 if not USE_MAMBA and len(experience_buffer[0]) >= REPLAY_SIZE:
@@ -691,16 +859,17 @@ def main():
 
                 indices = range(len(experience_buffer[0]))
 
-                # training for n times each step
-                for j in range(8):
+                # Keep GPUs occupied for multiple learner updates after each
+                # completed rollout. This is configurable for multi-GPU runs.
+                for j in range(LEARNER_UPDATES_PER_TRAIN):
                     profile_active = train_profiler.begin_update()
                     if USE_MAMBA:
                         aligned_batch = (
                             trajectory_replay_buffer
                             .sample_aligned_transitions(
-                                batch_size=BATCH_SIZE,
+                                batch_size=local_batch_size,
                                 sequence_length=MAMBA_SEQ_LEN,
-                                seed=random.randrange(2 ** 63),
+                                seed=control["update_seeds"][j] + rank,
                             )
                         )
                         with profile_section("batch_to_device_ms"):
@@ -766,7 +935,7 @@ def main():
                         )
                     if profile_active:
                         train_profiler.end_update()
-                        if train_profiler.should_log:
+                        if train_profiler.should_log and is_primary:
                             print(
                                 "learner profile (ms): "
                                 + train_profiler.format_summary()
@@ -787,16 +956,17 @@ def main():
                     # print("target q update counter", target_q_update_counter % 1024)
 
                 # data record to be written in tensorboard
-                perf_data = []
-                for n in metric_name:
-                    perf_data.append(np.nanmean(perf_metrics[n]))
-                data = [reward.mean().item(), value_prime.mean().item(), policy_loss.item(), q1_loss.item(),
-                        entropy.mean().item(), policy_grad_norm.item(), q_grad_norm.item(), log_alpha.item(),
-                        alpha_loss.item(), *perf_data]
-                training_data.append(data)
+                if is_primary:
+                    perf_data = []
+                    for n in metric_name:
+                        perf_data.append(np.nanmean(perf_metrics[n]))
+                    data = [reward.mean().item(), value_prime.mean().item(), policy_loss.item(), q1_loss.item(),
+                            entropy.mean().item(), policy_grad_norm.item(), q_grad_norm.item(), log_alpha.item(),
+                            alpha_loss.item(), *perf_data]
+                    training_data.append(data)
 
             # write record to tensorboard
-            if len(training_data) >= SUMMARY_WINDOW:
+            if is_primary and len(training_data) >= SUMMARY_WINDOW:
                 write_to_tensor_board(writer, training_data, curr_episode)
                 training_data = []
                 perf_metrics = {}
@@ -804,13 +974,15 @@ def main():
                     perf_metrics[n] = []
 
             # get the updated global weights
-            weights_set = []
-            policy_weights = policy_weights_for_workers(global_policy_net)
-            weights_set.append(policy_weights)
+            if is_primary:
+                weights_set = [
+                    policy_weights_for_workers(global_policy_net)
+                ]
 
             # update the target q net
             if target_q_update_counter > 64:
-                print("update target q net")
+                if is_primary:
+                    print("update target q net")
                 target_q_update_counter = 1
                 global_target_q_net1.load_state_dict(global_q_net1.state_dict())
                 global_target_q_net2.load_state_dict(global_q_net2.state_dict())
@@ -818,7 +990,7 @@ def main():
                 global_target_q_net2.eval()
 
             # save the model
-            if curr_episode % 32 == 0:
+            if is_primary and curr_episode % 32 == 0:
                 print('Saving model', end='\n')
                 checkpoint = build_checkpoint(
                     policy_net=global_policy_net,
@@ -839,12 +1011,17 @@ def main():
                 print('Saved model', end='\n')
 
     except KeyboardInterrupt:
-        print("CTRL_C pressed. Killing remote workers")
-        for a in meta_agents:
-            ray.kill(a)
+        if is_primary:
+            print("CTRL_C pressed. Killing remote workers")
+            for a in meta_agents:
+                ray.kill(a)
     finally:
-        writer.close()
-        ray.shutdown()
+        if writer is not None:
+            writer.close()
+        if is_primary:
+            ray.shutdown()
+        if dist.is_available() and dist.is_initialized():
+            dist.destroy_process_group()
 
 
 def write_to_tensor_board(writer, tensorboard_data, curr_episode):
@@ -853,7 +1030,40 @@ def write_to_tensor_board(writer, tensorboard_data, curr_episode):
 
     tensorboard_data = np.array(tensorboard_data)
     tensorboard_data = list(np.nanmean(tensorboard_data, axis=0))
-    reward, value, policy_loss, q_value_loss, entropy, policy_grad_norm, q_value_grad_norm, log_alpha, alpha_loss, travel_dist, success_rate, explored_rate, recovery_triggers, recovery_steps, recovery_step_ratio = tensorboard_data
+    (
+        reward,
+        value,
+        policy_loss,
+        q_value_loss,
+        entropy,
+        policy_grad_norm,
+        q_value_grad_norm,
+        log_alpha,
+        alpha_loss,
+        travel_dist,
+        success_rate,
+        explored_rate,
+        recovery_triggers,
+        recovery_steps,
+        recovery_step_ratio,
+        recovery_target_reached,
+        recovery_target_reach_rate,
+        recovery_mean_steps_per_trigger,
+        recovery_retrigger_count,
+        recovery_frontier_target_count,
+        recovery_filter_fallback_count,
+        recovery_graph_fallback_count,
+        recovery_nearest_node_count,
+        recovery_regional_trigger_count,
+        recovery_point_repeat_trigger_count,
+        recovery_combined_trigger_count,
+        recovery_retrigger_within_20_count,
+        recovery_retrigger_within_30_count,
+        recovery_mean_candidate_num,
+        recovery_mean_frontier_count,
+        recovery_mean_navigation_distance,
+        recovery_mean_loop_distance,
+    ) = tensorboard_data
 
     writer.add_scalar(tag='Losses/Value', scalar_value=value, global_step=curr_episode)
     writer.add_scalar(tag='Losses/Policy Loss', scalar_value=policy_loss, global_step=curr_episode)
@@ -870,6 +1080,23 @@ def write_to_tensor_board(writer, tensorboard_data, curr_episode):
     writer.add_scalar(tag='Recovery/Triggers', scalar_value=recovery_triggers, global_step=curr_episode)
     writer.add_scalar(tag='Recovery/Steps', scalar_value=recovery_steps, global_step=curr_episode)
     writer.add_scalar(tag='Recovery/Step Ratio', scalar_value=recovery_step_ratio, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/TargetReached', scalar_value=recovery_target_reached, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/TargetReachRate', scalar_value=recovery_target_reach_rate, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/MeanStepsPerTrigger', scalar_value=recovery_mean_steps_per_trigger, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/ReTriggerCount', scalar_value=recovery_retrigger_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/FrontierTargets', scalar_value=recovery_frontier_target_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/FilterFallbacks', scalar_value=recovery_filter_fallback_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/GraphFallbacks', scalar_value=recovery_graph_fallback_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/NearestNodeTargets', scalar_value=recovery_nearest_node_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/RegionalTriggers', scalar_value=recovery_regional_trigger_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/PointRepeatTriggers', scalar_value=recovery_point_repeat_trigger_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/CombinedEvidenceTriggers', scalar_value=recovery_combined_trigger_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/ReTriggerWithin20', scalar_value=recovery_retrigger_within_20_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/ReTriggerWithin30', scalar_value=recovery_retrigger_within_30_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/MeanCandidateNum', scalar_value=recovery_mean_candidate_num, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/MeanFrontierCount', scalar_value=recovery_mean_frontier_count, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/MeanNavigationDistance', scalar_value=recovery_mean_navigation_distance, global_step=curr_episode)
+    writer.add_scalar(tag='Recovery/MeanLoopDistance', scalar_value=recovery_mean_loop_distance, global_step=curr_episode)
 
 
 if __name__ == "__main__":

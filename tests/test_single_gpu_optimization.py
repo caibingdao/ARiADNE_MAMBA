@@ -12,6 +12,7 @@ import parameter
 from model import PolicyNet
 from parameter import (
     NUM_META_AGENT,
+    RAY_ROLLOUT_GPUS,
     RUNNER_GPU_FRACTION,
 )
 from runner import RLRunner, validate_runner_resource_config
@@ -50,7 +51,7 @@ class RunnerConfigurationTest(unittest.TestCase):
         self.assertGreater(RUNNER_GPU_FRACTION, 0)
         self.assertLessEqual(
             NUM_META_AGENT * RUNNER_GPU_FRACTION,
-            1.0,
+            RAY_ROLLOUT_GPUS,
         )
         self.assertEqual(
             RLRunner._default_options["num_gpus"],
@@ -87,14 +88,23 @@ class RunnerConfigurationTest(unittest.TestCase):
     def test_invalid_runner_gpu_total_is_explicit(self):
         with self.assertRaisesRegex(
             ValueError,
-            r"4.*0\.3.*1\.2.*<= 1\.0",
+            r"4.*0\.3.*1\.2.*RAY_ROLLOUT_GPUS \(1\.0\)",
         ):
-            validate_runner_resource_config(4, 0.30)
+            validate_runner_resource_config(4, 0.30, 1.0)
 
-        for count, fraction in ((0, 0.25), (2, 0), (True, 0.25)):
-            with self.subTest(count=count, fraction=fraction):
+        for count, fraction, capacity in (
+            (0, 0.25, 1),
+            (2, 0, 1),
+            (True, 0.25, 1),
+            (2, 0.25, 0),
+        ):
+            with self.subTest(
+                count=count,
+                fraction=fraction,
+                capacity=capacity,
+            ):
                 with self.assertRaises(ValueError):
-                    validate_runner_resource_config(count, fraction)
+                    validate_runner_resource_config(count, fraction, capacity)
 
     def test_baseline_runner_declares_cpu_and_zero_active_gpu(self):
         script = """

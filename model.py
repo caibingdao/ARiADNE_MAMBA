@@ -47,7 +47,10 @@ class SingleHeadAttention(nn.Module):
         U = self.tanh_clipping * torch.tanh(U)
 
         if mask is not None:
-            U = U.masked_fill(mask.bool(), -1e8)
+            U = U.masked_fill(
+                mask.bool(),
+                torch.finfo(U.dtype).min,
+            )
         attention = torch.log_softmax(
             U.float(),
             dim=-1,
@@ -132,7 +135,7 @@ class MultiHeadAttention(nn.Module):
             mask = None
 
         if mask is not None:
-            U = U.masked_fill(mask, -1e8)
+            U = U.masked_fill(mask, torch.finfo(U.dtype).min)
 
         attention = torch.softmax(U, dim=-1)  # n_heads*batch_size*n_query*targets_size
 

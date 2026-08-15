@@ -56,7 +56,9 @@ def make_recovery_episode(episode_id: int, offset: int):
     original = episode.steps[2]
     episode.steps[2] = TrajectoryStep(
         observation=original.observation,
-        action=original.action,
+        # Deliberately differ from the policy-pattern action (2) so the test
+        # proves replay preserves the actually executed recovery action.
+        action=7,
         reward=original.reward,
         next_observation=original.next_observation,
         robot_pose=original.robot_pose,
@@ -154,6 +156,14 @@ class TemporalReplayBufferTest(unittest.TestCase):
         }
         self.assertTrue(markers[2])
         self.assertEqual(sum(markers.values()), 1)
+        recovery_actions = {
+            int(step): int(action)
+            for step, action in zip(
+                aligned_batch.step_indices,
+                aligned_batch.actions[:, 0, 0],
+            )
+        }
+        self.assertEqual(recovery_actions[2], 7)
 
     def test_history_encoder_builds_fixed_width_tokens(self):
         batch = self.replay.sample_sequences(

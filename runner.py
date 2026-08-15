@@ -9,6 +9,7 @@ from parameter import *
 def validate_runner_resource_config(
     num_meta_agents=NUM_META_AGENT,
     runner_gpu_fraction=RUNNER_GPU_FRACTION,
+    rollout_gpu_capacity=RAY_ROLLOUT_GPUS,
 ):
     if isinstance(num_meta_agents, bool) or not isinstance(
         num_meta_agents,
@@ -35,14 +36,27 @@ def validate_runner_resource_config(
             "RUNNER_GPU_FRACTION must be > 0, "
             f"got {runner_gpu_fraction}"
         )
+    if isinstance(rollout_gpu_capacity, bool) or not isinstance(
+        rollout_gpu_capacity,
+        (int, float),
+    ):
+        raise ValueError(
+            "RAY_ROLLOUT_GPUS must be a positive number, "
+            f"got {rollout_gpu_capacity!r}"
+        )
+    if rollout_gpu_capacity <= 0:
+        raise ValueError(
+            "RAY_ROLLOUT_GPUS must be > 0, "
+            f"got {rollout_gpu_capacity}"
+        )
 
     total_runner_gpu = num_meta_agents * runner_gpu_fraction
-    if total_runner_gpu > 1.0:
+    if total_runner_gpu > rollout_gpu_capacity:
         raise ValueError(
             "Invalid Ray GPU allocation: NUM_META_AGENT "
             f"({num_meta_agents}) * RUNNER_GPU_FRACTION "
             f"({runner_gpu_fraction}) = {total_runner_gpu}, "
-            "which must be <= 1.0"
+            f"which must be <= RAY_ROLLOUT_GPUS ({rollout_gpu_capacity})"
         )
     return total_runner_gpu
 
